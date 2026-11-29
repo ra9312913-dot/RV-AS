@@ -1,10 +1,9 @@
-import React, { useEffect, useState } from 'react';
-import { BookOpen, BookmarkPlus, Bot, PenTool, Send } from 'lucide-react';
-import type { AppSettings, BookItem, Flashcard, RouteEntry, Subject } from '../types';
+import React, { useEffect, useRef, useState } from 'react';
+import { BookmarkPlus, Bot, PenTool, RotateCcw, Send } from 'lucide-react';
+import type { AppSettings, BookItem, Flashcard, PaperStyle, RouteEntry, Stroke, Subject } from '../types';
 import { askOfflineAi, type OfflineAiResponse } from '../ai/offlineAi';
 import { dbAll, dbPut, uid } from '../db/studyDb';
 import { StylusCanvas } from '../components/StylusCanvas';
-import type { PaperStyle, Stroke } from '../types';
 
 interface ChatItem {
   id: string;
@@ -23,14 +22,18 @@ interface AiTutorScreenProps {
   onDataChange: () => void;
 }
 
-const QUICK_PROMPTS = [
+const STARTER_PROMPTS = [
   "Explain Newton's second law",
   'Solve x^2 - 5x + 6 = 0',
-  '2x + 7 = 19',
   'What is photosynthesis?',
   "Ohm's law formula",
-  'Convert 5 km to m',
 ];
+
+const WELCOME_MSG: ChatItem = {
+  id: 'welcome',
+  role: 'ai',
+  text: 'Ask any study question, formula, or equation. I search your Textbooks, Notebooks, and Flashcards offline.',
+};
 
 export const AiTutorScreen: React.FC<AiTutorScreenProps> = ({
   settings,
@@ -44,23 +47,23 @@ export const AiTutorScreen: React.FC<AiTutorScreenProps> = ({
   const [subjectId, setSubjectId] = useState<string>(initialSubject?.id || 'all');
   const [focusedBookId, setFocusedBookId] = useState<string>('all');
   const [textbooks, setTextbooks] = useState<BookItem[]>([]);
-  const [input, setInput] = useState(initialPrompt || '');
+  const [input, setInput] = useState('');
   const [showScratchpad, setShowScratchpad] = useState(false);
   const [scratchStrokes, setScratchStrokes] = useState<Stroke[]>([]);
   const [scratchPaper, setScratchPaper] = useState<PaperStyle>('grid');
-  const [messages, setMessages] = useState<ChatItem[]>([
-    {
-      id: 'welcome',
-      role: 'ai',
-      text: 'Novi AI ready. Ask any question—I search your imported Textbooks page-by-page, your Notebook notes, Flashcards, and built-in formulas 100% offline.',
-    },
-  ]);
+  const [messages, setMessages] = useState<ChatItem[]>([WELCOME_MSG]);
+
+  const threadEndRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     dbAll<BookItem>('books').then((all) => {
       setTextbooks(all.filter((b) => b.kind === 'textbook'));
     });
   }, []);
+
+  useEffect(() => {
+    threadEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [messages.length]);
 
   const sendQuestion = async (q: string) => {
     const trimmed = q.trim();
@@ -101,42 +104,45 @@ export const AiTutorScreen: React.FC<AiTutorScreenProps> = ({
     onToast('Saved to Study Tools flashcards');
   };
 
+  const isEmptyState = messages.length <= 1;
+
   return (
-    <div className="mx-auto flex h-full max-w-5xl flex-col gap-3 pb-4">
-      {/* Subject Context Filter + Stylus Scratchpad Toggle */}
-      <div className="slate-card flex flex-wrap items-center justify-between gap-2 p-3">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setSubjectId('all')}
-            className={`min-h-[40px] rounded-xl px-3 text-sm font-medium transition whitespace-nowrap ${
-              subjectId === 'all' ? 'slate-btn-inv' : 'slate-btn'
-            }`}
-          >
-            All Subjects
-          </button>
-          {settings.subjects.map((s) => (
-            <button
-              key={s.id}
-              type="button"
-              onClick={() => setSubjectId(s.id)}
-              className={`min-h-[40px] rounded-xl px-3 text-sm font-medium transition whitespace-nowrap ${
-                subjectId === s.id ? 'slate-btn-or' : 'slate-btn'
-              }`}
-            >
-              {s.icon} {s.name}
-            </button>
-          ))}
+    <div className="mx-auto flex h-full max-w-3xl flex-col gap-3 pb-2">
+      {/* Compact, Calm Top Context Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
+        <div className="flex items-center gap-2.5">
+          <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--line)] bg-[var(--inv)] text-[var(--or)]">
+            <Bot className="h-4.5 w-4.5" />
+          </div>
+          <div>
+            <h2 className="font-serif-display text-xl italic leading-none text-[var(--ink)]">
+              Novi AI
+            </h2>
+            <p className="mt-0.5 text-xs text-[var(--mute)]">Offline Tutor</p>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="slate-subcard flex items-center gap-1.5 px-2.5">
-            <BookOpen className="h-4 w-4 text-[var(--or)]" />
+          <select
+            aria-label="Subject filter"
+            value={subjectId}
+            onChange={(e) => setSubjectId(e.target.value)}
+            className="slate-input min-h-[38px] max-w-[150px] bg-[var(--card)] px-2.5 text-xs font-medium text-[var(--ink)]"
+          >
+            <option value="all">All Subjects</option>
+            {settings.subjects.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.name}
+              </option>
+            ))}
+          </select>
+
+          {textbooks.length > 0 && (
             <select
               aria-label="Textbook source filter"
               value={focusedBookId}
               onChange={(e) => setFocusedBookId(e.target.value)}
-              className="min-h-[40px] max-w-[190px] bg-transparent text-xs font-medium text-[var(--ink)] focus:outline-none"
+              className="slate-input min-h-[38px] max-w-[165px] bg-[var(--card)] px-2.5 text-xs font-medium text-[var(--ink)]"
             >
               <option value="all">All Textbooks ({textbooks.length})</option>
               {textbooks.map((b) => (
@@ -145,18 +151,30 @@ export const AiTutorScreen: React.FC<AiTutorScreenProps> = ({
                 </option>
               ))}
             </select>
-          </div>
+          )}
 
           <button
             type="button"
             onClick={() => setShowScratchpad((v) => !v)}
-            className={`flex min-h-[40px] items-center gap-1.5 rounded-xl px-3.5 text-sm font-medium whitespace-nowrap ${
+            className={`flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl px-3 text-xs font-medium whitespace-nowrap transition ${
               showScratchpad ? 'slate-btn-or' : 'slate-btn'
             }`}
           >
-            <PenTool className="h-4 w-4" />
-            {showScratchpad ? 'Hide Stylus Pad' : 'Stylus Scratchpad'}
+            <PenTool className="h-3.5 w-3.5" />
+            Scratchpad
           </button>
+
+          {!isEmptyState && (
+            <button
+              type="button"
+              onClick={() => setMessages([WELCOME_MSG])}
+              aria-label="New conversation"
+              title="Clear conversation"
+              className="slate-btn flex min-h-[38px] min-w-[38px] items-center justify-center rounded-xl text-[var(--mute)]"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+            </button>
+          )}
         </div>
       </div>
 
@@ -175,27 +193,20 @@ export const AiTutorScreen: React.FC<AiTutorScreenProps> = ({
         </div>
       )}
 
-      {/* Conversation Thread */}
-      <div className="slate-card flex-1 space-y-3 overflow-y-auto p-4">
+      {/* Calm Conversation Stream */}
+      <div className="slate-card flex-1 space-y-4 overflow-y-auto p-4 sm:p-6">
         {messages.map((m) => (
           <div
             key={m.id}
             className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
           >
             <div
-              className={`max-w-[88%] rounded-2xl px-4 py-3 text-base leading-relaxed ${
+              className={`max-w-[90%] rounded-2xl px-4 py-3 text-[15px] leading-relaxed ${
                 m.role === 'user'
                   ? 'bg-[var(--inv)] text-[var(--invt)]'
-                  : 'slate-subcard text-[var(--ink)]'
+                  : 'border border-[var(--line)] bg-[var(--card2)] text-[var(--ink)]'
               }`}
             >
-              {m.role === 'ai' && (
-                <div className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-[var(--or)]">
-                  <Bot className="h-4 w-4" />
-                  Novi AI
-                </div>
-              )}
-
               <div className="whitespace-pre-wrap">{m.text}</div>
 
               {m.details?.formula && (
@@ -222,9 +233,9 @@ export const AiTutorScreen: React.FC<AiTutorScreenProps> = ({
               {m.details?.citations && m.details.citations.length > 0 && (
                 <div className="mt-3 border-t border-[var(--line)] pt-2.5">
                   <div className="mb-1.5 text-xs font-medium text-[var(--mute)]">
-                    Related offline sources:
+                    Sources:
                   </div>
-                  <div className="flex flex-wrap gap-2">
+                  <div className="flex flex-wrap gap-1.5">
                     {m.details.citations.map((c) => (
                       <button
                         key={c.id}
@@ -249,7 +260,7 @@ export const AiTutorScreen: React.FC<AiTutorScreenProps> = ({
                             });
                           }
                         }}
-                        className="slate-btn min-h-[36px] rounded-lg px-2.5 py-1 text-left text-xs font-medium text-[var(--or)]"
+                        className="slate-btn min-h-[34px] rounded-lg px-2.5 py-1 text-left text-xs font-medium text-[var(--or)]"
                       >
                         {c.title}
                       </button>
@@ -263,33 +274,40 @@ export const AiTutorScreen: React.FC<AiTutorScreenProps> = ({
                   <button
                     type="button"
                     onClick={() => saveAsFlashcard(m.details!.suggestedCard!)}
-                    className="slate-btn inline-flex min-h-[38px] items-center gap-1.5 rounded-xl px-3 text-xs font-medium"
+                    className="slate-btn inline-flex min-h-[36px] items-center gap-1.5 rounded-xl px-3 text-xs font-medium"
                   >
-                    <BookmarkPlus className="h-4 w-4 text-[var(--or)]" />
-                    Save as Flashcard
+                    <BookmarkPlus className="h-3.5 w-3.5 text-[var(--or)]" />
+                    Save Flashcard
                   </button>
                 </div>
               )}
             </div>
           </div>
         ))}
+
+        {/* Quick Suggestions only on initial empty state */}
+        {isEmptyState && (
+          <div className="pt-2">
+            <p className="mb-2 text-xs font-medium text-[var(--mute)]">Try asking</p>
+            <div className="flex flex-wrap gap-2">
+              {STARTER_PROMPTS.map((qp) => (
+                <button
+                  key={qp}
+                  type="button"
+                  onClick={() => sendQuestion(qp)}
+                  className="slate-btn min-h-[38px] rounded-xl px-3.5 text-xs font-medium"
+                >
+                  {qp}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div ref={threadEndRef} />
       </div>
 
-      {/* Quick Prompts */}
-      <div className="flex flex-wrap gap-1.5">
-        {QUICK_PROMPTS.map((qp) => (
-          <button
-            key={qp}
-            type="button"
-            onClick={() => sendQuestion(qp)}
-            className="slate-btn min-h-[38px] rounded-xl px-3 text-xs font-medium"
-          >
-            {qp}
-          </button>
-        ))}
-      </div>
-
-      {/* Input Bar */}
+      {/* Clean Focused Composer */}
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -301,12 +319,13 @@ export const AiTutorScreen: React.FC<AiTutorScreenProps> = ({
           type="text"
           value={input}
           onChange={(e) => setInput(e.target.value)}
-          placeholder="Ask a doubt, formula, or math equation (works offline)..."
-          className="slate-input min-h-[48px] flex-1 bg-[var(--card)] px-4 text-base"
+          placeholder="Ask anything..."
+          className="slate-input min-h-[48px] flex-1 bg-[var(--card)] px-4 text-base shadow-[var(--sh)]"
         />
         <button
           type="submit"
-          className="slate-btn-or flex min-h-[48px] items-center gap-2 rounded-full px-6 text-base font-semibold whitespace-nowrap shrink-0"
+          aria-label="Ask Novi AI"
+          className="slate-btn-or flex min-h-[48px] shrink-0 items-center gap-2 rounded-full px-5 text-sm font-semibold whitespace-nowrap shadow-[var(--sh)]"
         >
           <Send className="h-4 w-4" />
           Ask

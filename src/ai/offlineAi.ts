@@ -178,6 +178,7 @@ export async function askOfflineAi(
   const noteAndCardHits: Array<{ score: number; cite: AiCitation }> = [];
 
   for (const b of books) {
+    if (b.kind !== 'textbook') continue;
     if (focusedBookId !== 'all' && b.id !== focusedBookId) continue;
     // If subject filter is active, allow matching textbooks OR untagged textbooks (with slight boost to matching subject)
     if (
@@ -254,14 +255,15 @@ export async function askOfflineAi(
     if (!text) continue;
     const sc = scoreOverlap(tokens, trimmed, text, [p.title, subjectMap.get(p.subjectId) || '']);
     if (sc > 0) {
+      const displayTitle = /^\d+$/.test(p.title.trim()) ? `Page ${p.title.trim()}` : p.title;
       noteAndCardHits.push({
         score: sc,
         cite: {
           kind: 'notebook',
           id: p.id,
-          title: `${subjectMap.get(p.subjectId) || 'Notebook'} — ${p.title}`,
+          title: `${subjectMap.get(p.subjectId) || 'Notebook'} — ${displayTitle}`,
           subjectId: p.subjectId,
-          snippet: extractBestPassage(combinedBody || p.title, tokens, 260),
+          snippet: extractBestPassage(combinedBody || displayTitle, tokens, 260),
         },
       });
     }

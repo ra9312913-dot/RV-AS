@@ -182,29 +182,68 @@ export const AnnotatablePdfCanvas: React.FC<AnnotatablePdfCanvasProps> = ({
     }
   }, []);
 
+  const renderTaskRef = useRef<{ cancel: () => void } | null>(null);
+
   // Render PDF page onto base canvas
   useEffect(() => {
     let cancelled = false;
+    if (renderTaskRef.current) {
+      try {
+        renderTaskRef.current.cancel();
+      } catch {
+        // Ignore cancel errors
+      }
+      renderTaskRef.current = null;
+    }
+
     (async () => {
-      const page = await pdfDoc.getPage(pageNum);
-      if (cancelled) return;
-      const viewport = page.getViewport({ scale });
-      const canvas = pdfCanvasRef.current;
-      if (!canvas) return;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
-      canvas.width = viewport.width;
-      canvas.height = viewport.height;
-      setDims({ w: viewport.width, h: viewport.height });
-      await page.render({ canvasContext: ctx, viewport, canvas }).promise;
-      if (!cancelled) {
-        renderInkOverlay(null);
+      try {
+        const page = await pdfDoc.getPage(pageNum);
+        if (cancelled) return;
+        const viewport = page.getViewport({ scale });
+        const canvas = pdfCanvasRef.current;
+        if (!canvas) return;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        canvas.width = viewport.width;
+        canvas.height = viewport.height;
+        setDims({ w: viewport.width, h: viewport.height });
+        const task = page.render({ canvasContext: ctx, viewport, canvas });
+        renderTaskRef.current = task;
+        await task.promise;
+        renderTaskRef.current = null;
+        if (!cancelled) {
+          renderInkOverlay(null);
+        }
+      } catch (err) {
+        if (
+          err &&
+          typeof err === 'object' &&
+          'name' in err &&
+          (err as { name?: string }).name === 'RenderingCancelledException'
+        ) {
+          return;
+        }
+        if (!cancelled) {
+          onToast(
+            'Could not render PDF page: ' +
+              (err instanceof Error ? err.message : 'Render error')
+          );
+        }
       }
     })();
     return () => {
       cancelled = true;
+      if (renderTaskRef.current) {
+        try {
+          renderTaskRef.current.cancel();
+        } catch {
+          // Ignore cancel errors
+        }
+        renderTaskRef.current = null;
+      }
     };
-  }, [pdfDoc, pageNum, scale, renderInkOverlay]);
+  }, [pdfDoc, pageNum, scale, renderInkOverlay, onToast]);
 
   useEffect(() => {
     renderInkOverlay(null);

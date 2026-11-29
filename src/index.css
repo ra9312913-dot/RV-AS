@@ -253,6 +253,18 @@
   }
 }
 
+@keyframes slate-splash {
+  0% {
+    transform: translateX(-100%);
+  }
+  50% {
+    transform: translateX(100%);
+  }
+  100% {
+    transform: translateX(220%);
+  }
+}
+
 .slate-book::before,
 .slate-tile::before {
   content: "";

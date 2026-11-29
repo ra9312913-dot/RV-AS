@@ -1,5 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { pdfjsLib, type PDFDocumentProxy } from '../pdf/pdfjs';
+import {
+  extractPdfTextPages,
+  isPdfFile,
+  loadPdfDocument,
+  toPdfBytes,
+  type PDFDocumentProxy,
+} from '../pdf/pdfjs';
 import {
   Bookmark,
   BookmarkCheck,
@@ -100,9 +106,14 @@ export const InlineTextbookPane: React.FC<InlineTextbookPaneProps> = ({
     (async () => {
       const rec = await dbGet<BlobRecord>('blobs', activeBook.id);
       if (cancelled || !rec) return;
-      if (activeBook.format === 'pdf' && rec.data instanceof ArrayBuffer) {
+      if (activeBook.format === 'pdf') {
+        const bytes = toPdfBytes(rec.data);
+        if (!bytes || bytes.byteLength === 0) {
+          onToast('PDF data missing or corrupted');
+          return;
+        }
         try {
-          const doc = await pdfjsLib.getDocument({ data: rec.data.slice(0) }).promise;
+          const doc = await loadPdfDocument(bytes);
           if (cancelled) return;
           setPdfDoc(doc);
           setTextBody('');
@@ -189,22 +200,17 @@ export const InlineTextbookPane: React.FC<InlineTextbookPaneProps> = ({
     if (!file) return;
     setImporting(true);
     try {
-      const isPdf = file.name.toLowerCase().endsWith('.pdf') || file.type === 'application/pdf';
+      const isPdf = await isPdfFile(file);
       const id = uid();
-      const title = file.name.replace(/\.(pdf|txt|md)$/i, '');
+      const rawName = (file.name || 'Imported Textbook').trim();
+      const title = rawName.replace(/\.(pdf|txt|md)$/i, '') || 'Untitled Textbook';
       const autoSubj = guessSubjectIdFromTitle(title, subjects) || subject.id;
 
       if (isPdf) {
         const buffer = await file.arrayBuffer();
-        const doc = await pdfjsLib.getDocument({ data: buffer.slice(0) }).promise;
-        const pageTexts: string[] = [];
-        const maxExtract = Math.min(doc.numPages, 250);
-        for (let p = 1; p <= maxExtract; p++) {
-          const pg = await doc.getPage(p);
-          const tc = await pg.getTextContent();
-          const str = tc.items.map((it) => ('str' in it ? it.str : '')).join(' ');
-          pageTexts.push(str);
-        }
+        const bytes = new Uint8Array(buffer);
+        const doc = await loadPdfDocument(bytes);
+        const pageTexts = await extractPdfTextPages(doc, 250);
         const book: BookItem = {
           id,
           kind: 'textbook',
@@ -213,7 +219,7 @@ export const InlineTextbookPane: React.FC<InlineTextbookPaneProps> = ({
           format: 'pdf',
           totalPages: doc.numPages,
           lastPage: 1,
-          size: file.size,
+          size: file.size || bytes.byteLength,
           addedAt: Date.now(),
           pageTexts,
           extractedText: pageTexts.join('\n').slice(0, 300000),

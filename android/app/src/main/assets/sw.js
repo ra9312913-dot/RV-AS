@@ -78,33 +78,33 @@ define(['./workbox-7e5eb42b'], (function (workbox) { 'use strict';
    */
   workbox.precacheAndRoute([{
     "url": "pwa-maskable-512x512.png",
-    "revision": "3872b37fd0e1e9764127d86c6b010b0b"
+    "revision": "2349f100f3f69b3bd5ee68da99237d44"
   }, {
     "url": "pwa-512x512.png",
-    "revision": "aa93f3d79ce89aafe4c9e570b1fd486a"
+    "revision": "b54999eeaa06ecd9ba6d29e99b521e33"
   }, {
     "url": "pwa-192x192.png",
-    "revision": "f2dcceb7f357c326573ab0fb4bf6168a"
+    "revision": "a7cf9f6582236c4011fec5528ec497b1"
   }, {
     "url": "pdf.worker.min.mjs",
-    "revision": "0215f8849a487a26faaf9c4a067a79d3"
+    "revision": "8841af8d647d71fecca8f783e1e35f8b"
   }, {
     "url": "index.html",
-    "revision": "0a9c91b363db4acdeb6b7efc6409fbaa"
+    "revision": "c72313e14a105704ddfcabe494c1d597"
   }, {
     "url": "icon.svg",
-    "revision": "2c8a5fc75b3412afba804ea535823ac0"
+    "revision": "33363f20071b95f1ae06cb5ad8ed520c"
   }, {
     "url": "apple-touch-icon.png",
-    "revision": "09c63428937000b1034043d75eaef844"
+    "revision": "272216b4c6875948cd3d20ead03921e3"
   }, {
     "url": "assets/workbox-window.prod.es5-zd_v-k4h.js",
     "revision": null
   }, {
-    "url": "assets/index-D1DCh1o6.js",
+    "url": "assets/index-DKQgol4-.js",
     "revision": null
   }, {
-    "url": "assets/index-BvUcH3Qi.css",
+    "url": "assets/index-Cb-Qi2DR.css",
     "revision": null
   }, {
     "url": "assets/aistudio/ui_9b0e85d4.js",
@@ -135,22 +135,22 @@ define(['./workbox-7e5eb42b'], (function (workbox) { 'use strict';
     "revision": null
   }, {
     "url": "apple-touch-icon.png",
-    "revision": "09c63428937000b1034043d75eaef844"
+    "revision": "272216b4c6875948cd3d20ead03921e3"
   }, {
     "url": "icon.svg",
-    "revision": "2c8a5fc75b3412afba804ea535823ac0"
+    "revision": "33363f20071b95f1ae06cb5ad8ed520c"
   }, {
     "url": "pdf.worker.min.mjs",
-    "revision": "0215f8849a487a26faaf9c4a067a79d3"
+    "revision": "8841af8d647d71fecca8f783e1e35f8b"
   }, {
     "url": "pwa-192x192.png",
-    "revision": "f2dcceb7f357c326573ab0fb4bf6168a"
+    "revision": "a7cf9f6582236c4011fec5528ec497b1"
   }, {
     "url": "pwa-512x512.png",
-    "revision": "aa93f3d79ce89aafe4c9e570b1fd486a"
+    "revision": "b54999eeaa06ecd9ba6d29e99b521e33"
   }, {
     "url": "pwa-maskable-512x512.png",
-    "revision": "3872b37fd0e1e9764127d86c6b010b0b"
+    "revision": "2349f100f3f69b3bd5ee68da99237d44"
   }, {
     "url": "manifest.webmanifest",
     "revision": "3b7b943803f3f8e6d479abee30682272"

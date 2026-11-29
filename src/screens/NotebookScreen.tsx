@@ -144,7 +144,7 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
         const first: NotebookPage = {
           id: uid(),
           subjectId: subject.id,
-          title: 'Page 1',
+          title: '1',
           paper: isMath && (!settings.defaultPaper || settings.defaultPaper === 'ruled')
             ? 'grid'
             : settings.defaultPaper || 'ruled',
@@ -317,7 +317,7 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
     const created: NotebookPage = {
       id: uid(),
       subjectId: subject.id,
-      title: `Page ${nextNum}`,
+      title: String(nextNum),
       paper: activePage?.paper || settings.defaultPaper || 'ruled',
       strokes: [],
       textNote: '',
@@ -329,7 +329,7 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
     setActiveId(created.id);
     setRedoStack([]);
     onDataChange();
-    onToast(`Created ${created.title}`);
+    onToast(`Added page ${nextNum}`);
   };
 
   const handleDeletePage = async (page: NotebookPage) => {
@@ -339,7 +339,7 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
       const fresh: NotebookPage = {
         id: uid(),
         subjectId: subject.id,
-        title: 'Page 1',
+        title: '1',
         paper: settings.defaultPaper || 'ruled',
         strokes: [],
         textNote: '',
@@ -397,9 +397,9 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
     );
     const url = canvas.toDataURL('image/png');
     const safeSubject = subject.name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
-    const safePage = (activePage.title || 'page').toLowerCase().replace(/[^a-z0-9]+/g, '-');
-    await downloadFileOffline(`${safeSubject}-${safePage}.png`, url, 'image/png');
-    onToast('Saved notebook page as PNG');
+    const activeNum = Math.max(1, pages.findIndex((p) => p.id === activePage.id) + 1);
+    await downloadFileOffline(`${safeSubject}-page-${activeNum}.png`, url, 'image/png');
+    onToast(`Saved page ${activeNum} as PNG`);
   };
 
   if (loading || !activePage) {
@@ -409,6 +409,8 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
       </div>
     );
   }
+
+  const activePageNumber = Math.max(1, pages.findIndex((p) => p.id === activePage.id) + 1);
 
   const activeColors = tool === 'highlighter' ? HIGHLIGHT_COLORS : INK_COLORS;
   const currentColor = tool === 'highlighter' ? hiColor : penColor;
@@ -425,36 +427,31 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
           >
             {subject.icon}
           </span>
-          <input
-            type="text"
-            aria-label="Page title"
-            value={activePage.title}
-            onChange={(e) => updatePage({ title: e.target.value })}
-            className="slate-input min-h-[42px] w-40 px-3 text-sm font-medium"
-          />
           <div className="flex flex-wrap items-center gap-1.5">
             {pages.map((p, idx) => (
               <button
                 key={p.id}
                 type="button"
+                aria-label={`Page ${idx + 1}`}
                 onClick={() => {
                   setActiveId(p.id);
                   setRedoStack([]);
                 }}
-                className={`min-h-[40px] rounded-xl px-3 text-sm font-medium whitespace-nowrap shrink-0 transition ${
+                className={`min-h-[40px] min-w-[40px] rounded-xl px-3 text-sm font-semibold tabular-nums whitespace-nowrap shrink-0 transition ${
                   p.id === activePage.id ? 'slate-btn-inv' : 'slate-btn'
                 }`}
               >
-                {p.title || `Page ${idx + 1}`}
+                {idx + 1}
               </button>
             ))}
             <button
               type="button"
               onClick={handleAddPage}
-              className="slate-btn-or flex min-h-[40px] items-center gap-1 rounded-xl px-3 text-sm font-medium whitespace-nowrap shrink-0"
+              aria-label="Add new page"
+              title="Add page"
+              className="slate-btn-or flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl px-2.5 text-sm font-semibold whitespace-nowrap shrink-0"
             >
               <Plus className="h-4 w-4" />
-              New Page
             </button>
           </div>
         </div>
@@ -1016,7 +1013,7 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
 
       {confirmDelete && (
         <ConfirmModal
-          message={`Delete "${confirmDelete.title}" from ${subject.name}?`}
+          message={`Delete page ${activePageNumber} from ${subject.name}?`}
           confirmLabel="Delete"
           onConfirm={() => handleDeletePage(confirmDelete)}
           onCancel={() => setConfirmDelete(null)}

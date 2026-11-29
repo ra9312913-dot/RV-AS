@@ -20,6 +20,7 @@ import { SearchScreen } from './screens/SearchScreen';
 import { StudyToolsScreen } from './screens/StudyToolsScreen';
 import { PythonScreen } from './screens/PythonScreen';
 import { SettingsScreen } from './screens/SettingsScreen';
+import { SplashScreen } from './components/SplashScreen';
 
 const HOME_ROUTE: RouteEntry = { name: 'home', title: 'Slate' };
 
@@ -64,6 +65,7 @@ export default function App() {
     let mounted = true;
     (async () => {
       try {
+        const minSplash = new Promise<void>((resolve) => window.setTimeout(resolve, 450));
         try {
           await openStudyDB();
         } catch {
@@ -76,7 +78,8 @@ export default function App() {
         }
         if (!mounted) return;
         setSettings(loaded);
-        await refreshCounts();
+        await Promise.all([refreshCounts(), minSplash]);
+        if (!mounted) return;
         setReady(true);
         if (isUsingMemoryFallback()) {
           showToast('Browser blocked site storage/cookies — running in temporary session mode');
@@ -193,11 +196,7 @@ export default function App() {
   }
 
   if (!ready) {
-    return (
-      <div className="flex h-full items-center justify-center text-lg font-medium text-[var(--mute)]">
-        Opening Slate...
-      </div>
-    );
+    return <SplashScreen />;
   }
 
   return (
@@ -266,6 +265,8 @@ export default function App() {
         {current.name === 'library' && (
           <LibraryScreen
             initialStoryId={current.initialId}
+            fingerDraw={!!settings.fingerDraw}
+            onToggleFingerDraw={handleToggleFingerDraw}
             onToast={showToast}
             onDataChange={refreshCounts}
           />

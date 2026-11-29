@@ -1,6 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { pdfjsLib, type PDFDocumentProxy } from '../pdf/pdfjs';
 import {
+  extractPdfTextPages,
+  isPdfFile,
+  loadPdfDocument,
+  toPdfBytes,
+  type PDFDocumentProxy,
+} from '../pdf/pdfjs';
+import {
+  AlertCircle,
   Bookmark,
   BookmarkCheck,
   BookText,
@@ -9,6 +16,7 @@ import {
   FileUp,
   Minus,
   Plus,
+  RefreshCw,
   Trash2,
   X,
   ZoomIn,
@@ -21,12 +29,16 @@ import { AnnotatablePdfCanvas } from '../components/AnnotatablePdfCanvas';
 
 interface LibraryScreenProps {
   initialStoryId?: string;
+  fingerDraw?: boolean;
+  onToggleFingerDraw?: () => void;
   onToast: (msg: string) => void;
   onDataChange: () => void;
 }
 
 export const LibraryScreen: React.FC<LibraryScreenProps> = ({
   initialStoryId,
+  fingerDraw = false,
+  onToggleFingerDraw,
   onToast,
   onDataChange,
 }) => {
@@ -40,6 +52,8 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
   const [serif, setSerif] = useState(true);
 
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
+  const [pdfLoading, setPdfLoading] = useState(false);
+  const [pdfError, setPdfError] = useState<string | null>(null);
   const [pageNum, setPageNum] = useState(1);
   const [scale, setScale] = useState(1.25);
   const [showBookmarks, setShowBookmarks] = useState(false);
@@ -47,6 +61,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
   const [importing, setImporting] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<BookItem | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const openSeqRef = useRef(0);
 
   useEffect(() => {
     dbAll<BookItem>('books').then((all) => {
@@ -63,22 +78,41 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
   }, [initialStoryId]);
 
   const openItem = async (item: BookItem, jumpToPage?: number) => {
+    const seq = ++openSeqRef.current;
     setPdfDoc(null);
+    setPdfError(null);
     setBody('');
     setShowBookmarks(false);
     setActiveBook(item);
 
-    const rec = await dbGet<BlobRecord>('blobs', item.id);
-    if (item.format === 'pdf' && rec?.data instanceof ArrayBuffer) {
+    if (item.format === 'pdf') {
+      setPdfLoading(true);
       try {
-        const doc = await pdfjsLib.getDocument({ data: rec.data.slice(0) }).promise;
+        const rec = await dbGet<BlobRecord>('blobs', item.id);
+        if (seq !== openSeqRef.current) return;
+        const bytes = toPdfBytes(rec?.data);
+        if (!bytes || bytes.byteLength === 0) {
+          throw new Error('Stored PDF file data is missing or empty.');
+        }
+        const doc = await loadPdfDocument(bytes);
+        if (seq !== openSeqRef.current) return;
         setPdfDoc(doc);
         const target = jumpToPage || item.lastPage || 1;
         setPageNum(Math.min(Math.max(1, target), doc.numPages));
       } catch (err) {
-        onToast('Could not open PDF: ' + (err instanceof Error ? err.message : 'Unknown error'));
+        if (seq !== openSeqRef.current) return;
+        const msg = err instanceof Error ? err.message : 'Unable to open PDF';
+        setPdfError(msg);
+        onToast('Could not open PDF: ' + msg);
+      } finally {
+        if (seq === openSeqRef.current) {
+          setPdfLoading(false);
+        }
       }
     } else {
+      setPdfLoading(false);
+      const rec = await dbGet<BlobRecord>('blobs', item.id);
+      if (seq !== openSeqRef.current) return;
       setBody(typeof rec?.data === 'string' ? rec.data : item.extractedText || '');
       setPageNum(1);
     }
@@ -132,21 +166,16 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
     if (!file) return;
     setImporting(true);
     try {
-      const isPdf = file.name.toLowerCase().endsWith('.pdf') || file.type === 'application/pdf';
+      const pdfDetected = await isPdfFile(file);
       const id = uid();
-      const title = file.name.replace(/\.(pdf|txt|md)$/i, '');
+      const rawName = (file.name || 'Imported File').trim();
+      const title = rawName.replace(/\.(pdf|txt|md)$/i, '') || 'Untitled Document';
 
-      if (isPdf) {
+      if (pdfDetected) {
         const buffer = await file.arrayBuffer();
-        const doc = await pdfjsLib.getDocument({ data: buffer.slice(0) }).promise;
-        const pageTexts: string[] = [];
-        const maxExtract = Math.min(doc.numPages, 250);
-        for (let p = 1; p <= maxExtract; p++) {
-          const pg = await doc.getPage(p);
-          const tc = await pg.getTextContent();
-          const pageStr = tc.items.map((it) => ('str' in it ? it.str : '')).join(' ');
-          pageTexts.push(pageStr);
-        }
+        const bytes = new Uint8Array(buffer);
+        const doc = await loadPdfDocument(bytes);
+        const pageTexts = await extractPdfTextPages(doc, 250);
         const item: BookItem = {
           id,
           kind: 'story',
@@ -155,7 +184,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
           format: 'pdf',
           totalPages: doc.numPages,
           lastPage: 1,
-          size: file.size,
+          size: file.size || bytes.byteLength,
           addedAt: Date.now(),
           pageTexts,
           extractedText: pageTexts.join('\n').slice(0, 300000),
@@ -201,6 +230,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
     if (activeBook?.id === item.id) {
       setActiveBook(null);
       setPdfDoc(null);
+      setPdfError(null);
     }
     setConfirmDelete(null);
     onDataChange();
@@ -210,19 +240,23 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
   if (activeBook) {
     const savedBookmarks = activeBook.bookmarks || [];
     const isBookmarked = savedBookmarks.includes(pageNum);
+    const isPdfItem = activeBook.format === 'pdf';
 
     return (
       <div className="mx-auto max-w-5xl space-y-4 pb-8">
         <div className="slate-card flex flex-wrap items-center justify-between gap-2 p-3">
-          <div className="flex items-center gap-2 min-w-0">
+          <div className="flex min-w-0 items-center gap-2">
             <button
               type="button"
               onClick={() => {
+                openSeqRef.current++;
                 setActiveBook(null);
                 setPdfDoc(null);
+                setPdfError(null);
+                setPdfLoading(false);
                 setShowBookmarks(false);
               }}
-              className="slate-btn flex min-h-[42px] items-center gap-1 rounded-xl px-3.5 text-sm font-medium whitespace-nowrap shrink-0"
+              className="slate-btn flex min-h-[42px] shrink-0 items-center gap-1 rounded-xl px-3.5 text-sm font-medium whitespace-nowrap"
             >
               <ChevronLeft className="h-4 w-4" />
               Library
@@ -232,77 +266,79 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
             </span>
           </div>
 
-          {activeBook.format === 'pdf' && pdfDoc ? (
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => changePage(Math.max(1, pageNum - 1))}
-                disabled={pageNum <= 1}
-                aria-label="Previous page"
-                className="slate-btn flex min-h-[42px] min-w-[42px] items-center justify-center rounded-xl disabled:opacity-40"
-              >
-                <ChevronLeft className="h-5 w-5" />
-              </button>
-              <span className="px-2 text-sm font-medium text-[var(--ink)] tabular-nums">
-                {pageNum} / {pdfDoc.numPages}
-              </span>
-              <button
-                type="button"
-                onClick={() => changePage(Math.min(pdfDoc.numPages, pageNum + 1))}
-                disabled={pageNum >= pdfDoc.numPages}
-                aria-label="Next page"
-                className="slate-btn flex min-h-[42px] min-w-[42px] items-center justify-center rounded-xl disabled:opacity-40"
-              >
-                <ChevronRight className="h-5 w-5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setScale((s) => Math.max(0.55, +(s - 0.2).toFixed(2)))}
-                aria-label="Zoom out"
-                className="slate-btn flex min-h-[42px] min-w-[42px] items-center justify-center rounded-xl"
-              >
-                <ZoomOut className="h-4 w-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setScale(1.25)}
-                className="min-h-[42px] px-2 text-xs font-medium text-[var(--ink)] tabular-nums"
-                title="Reset zoom"
-              >
-                {Math.round(scale * 100)}%
-              </button>
-              <button
-                type="button"
-                onClick={() => setScale((s) => Math.min(3.0, +(s + 0.2).toFixed(2)))}
-                aria-label="Zoom in"
-                className="slate-btn flex min-h-[42px] min-w-[42px] items-center justify-center rounded-xl"
-              >
-                <ZoomIn className="h-4 w-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => toggleBookmark(pageNum)}
-                className={`flex min-h-[42px] items-center gap-1.5 rounded-xl px-3 text-sm font-medium whitespace-nowrap shrink-0 transition ${
-                  isBookmarked ? 'slate-btn-or' : 'slate-btn'
-                }`}
-              >
-                {isBookmarked ? (
-                  <BookmarkCheck className="h-4 w-4" />
-                ) : (
-                  <Bookmark className="h-4 w-4" />
-                )}
-                {isBookmarked ? 'Saved' : 'Save Page'}
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowBookmarks((v) => !v)}
-                className={`flex min-h-[42px] items-center gap-1.5 rounded-xl px-3 text-sm font-medium whitespace-nowrap shrink-0 tabular-nums transition ${
-                  showBookmarks ? 'slate-btn-inv' : 'slate-btn'
-                }`}
-              >
-                Bookmarks ({savedBookmarks.length})
-              </button>
-            </div>
+          {isPdfItem ? (
+            pdfDoc && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => changePage(Math.max(1, pageNum - 1))}
+                  disabled={pageNum <= 1}
+                  aria-label="Previous page"
+                  className="slate-btn flex min-h-[42px] min-w-[42px] items-center justify-center rounded-xl disabled:opacity-40"
+                >
+                  <ChevronLeft className="h-5 w-5" />
+                </button>
+                <span className="px-2 text-sm font-medium text-[var(--ink)] tabular-nums">
+                  {pageNum} / {pdfDoc.numPages}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => changePage(Math.min(pdfDoc.numPages, pageNum + 1))}
+                  disabled={pageNum >= pdfDoc.numPages}
+                  aria-label="Next page"
+                  className="slate-btn flex min-h-[42px] min-w-[42px] items-center justify-center rounded-xl disabled:opacity-40"
+                >
+                  <ChevronRight className="h-5 w-5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setScale((s) => Math.max(0.55, +(s - 0.2).toFixed(2)))}
+                  aria-label="Zoom out"
+                  className="slate-btn flex min-h-[42px] min-w-[42px] items-center justify-center rounded-xl"
+                >
+                  <ZoomOut className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setScale(1.25)}
+                  className="min-h-[42px] px-2 text-xs font-medium text-[var(--ink)] tabular-nums"
+                  title="Reset zoom"
+                >
+                  {Math.round(scale * 100)}%
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setScale((s) => Math.min(3.0, +(s + 0.2).toFixed(2)))}
+                  aria-label="Zoom in"
+                  className="slate-btn flex min-h-[42px] min-w-[42px] items-center justify-center rounded-xl"
+                >
+                  <ZoomIn className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => toggleBookmark(pageNum)}
+                  className={`flex min-h-[42px] shrink-0 items-center gap-1.5 rounded-xl px-3 text-sm font-medium whitespace-nowrap transition ${
+                    isBookmarked ? 'slate-btn-or' : 'slate-btn'
+                  }`}
+                >
+                  {isBookmarked ? (
+                    <BookmarkCheck className="h-4 w-4" />
+                  ) : (
+                    <Bookmark className="h-4 w-4" />
+                  )}
+                  {isBookmarked ? 'Saved' : 'Save Page'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowBookmarks((v) => !v)}
+                  className={`flex min-h-[42px] shrink-0 items-center gap-1.5 rounded-xl px-3 text-sm font-medium whitespace-nowrap tabular-nums transition ${
+                    showBookmarks ? 'slate-btn-inv' : 'slate-btn'
+                  }`}
+                >
+                  Bookmarks ({savedBookmarks.length})
+                </button>
+              </div>
+            )
           ) : (
             <div className="flex items-center gap-2">
               <button
@@ -325,7 +361,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
               <button
                 type="button"
                 onClick={() => setSerif((v) => !v)}
-                className="slate-btn min-h-[42px] rounded-xl px-3.5 text-sm font-medium whitespace-nowrap shrink-0"
+                className="slate-btn min-h-[42px] shrink-0 rounded-xl px-3.5 text-sm font-medium whitespace-nowrap"
               >
                 {serif ? 'Serif' : 'Sans'}
               </button>
@@ -333,7 +369,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
           )}
         </div>
 
-        {activeBook.format === 'pdf' && pdfDoc && showBookmarks && (
+        {isPdfItem && pdfDoc && showBookmarks && (
           <div className="slate-card space-y-3 p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
@@ -407,22 +443,48 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
           </div>
         )}
 
-        {activeBook.format === 'pdf' && pdfDoc ? (
-          <div className="slate-card p-3">
-            <AnnotatablePdfCanvas
-              pdfDoc={pdfDoc}
-              pageNum={pageNum}
-              scale={scale}
-              strokes={activeBook.annotations?.[pageNum] || []}
-              fingerDraw={false}
-              onChangeScale={setScale}
-              onChangeStrokes={handleSaveAnnotations}
-              onToast={onToast}
-            />
-          </div>
+        {isPdfItem ? (
+          pdfLoading ? (
+            <div className="slate-card flex min-h-[320px] flex-col items-center justify-center gap-3 p-10 text-center">
+              <div className="h-1.5 w-28 overflow-hidden rounded-full bg-[var(--line)]">
+                <div className="h-full w-1/2 animate-[slate-splash_1.1s_ease-in-out_infinite] rounded-full bg-[var(--or)]" />
+              </div>
+              <p className="text-sm font-medium text-[var(--mute)]">Opening PDF document...</p>
+            </div>
+          ) : pdfError ? (
+            <div className="slate-card flex flex-col items-center justify-center gap-3 p-10 text-center">
+              <AlertCircle className="h-8 w-8 text-[var(--danger)]" />
+              <div className="space-y-1">
+                <p className="text-base font-semibold text-[var(--ink)]">Unable to display this PDF</p>
+                <p className="text-xs text-[var(--mute)]">{pdfError}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => openItem(activeBook, pageNum)}
+                className="slate-btn-or flex min-h-[42px] items-center gap-1.5 rounded-xl px-4 text-sm font-medium"
+              >
+                <RefreshCw className="h-4 w-4" />
+                Retry
+              </button>
+            </div>
+          ) : pdfDoc ? (
+            <div className="slate-card p-3">
+              <AnnotatablePdfCanvas
+                pdfDoc={pdfDoc}
+                pageNum={pageNum}
+                scale={scale}
+                strokes={activeBook.annotations?.[pageNum] || []}
+                fingerDraw={fingerDraw}
+                onToggleFingerDraw={onToggleFingerDraw}
+                onChangeScale={setScale}
+                onChangeStrokes={handleSaveAnnotations}
+                onToast={onToast}
+              />
+            </div>
+          ) : null
         ) : (
           <article className="slate-card p-6 sm:p-10">
-            <h1 className="font-serif-display italic text-3xl text-[var(--ink)]">{activeBook.title}</h1>
+            <h1 className="font-serif-display text-3xl italic text-[var(--ink)]">{activeBook.title}</h1>
             {activeBook.author && (
               <p className="mt-1 text-sm text-[var(--mute)]">{activeBook.author}</p>
             )}
@@ -444,7 +506,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
     <div className="mx-auto max-w-5xl space-y-5 pb-8">
       <div className="slate-card flex flex-wrap items-center justify-between gap-4 p-5">
         <div>
-          <h2 className="font-serif-display italic text-2xl text-[var(--ink)]">Library</h2>
+          <h2 className="font-serif-display text-2xl italic text-[var(--ink)]">Library</h2>
           <p className="mt-1 text-sm text-[var(--mute)]">
             Import PDFs, stories, or reading guides (.pdf, .txt, .md) for 100% offline reading &amp; highlighting.
           </p>
@@ -461,7 +523,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
             type="button"
             disabled={importing}
             onClick={() => fileRef.current?.click()}
-            className="slate-btn-or flex min-h-[46px] items-center gap-2 rounded-full px-5 text-sm font-semibold whitespace-nowrap shrink-0 disabled:opacity-60"
+            className="slate-btn-or flex min-h-[46px] shrink-0 items-center gap-2 rounded-full px-5 text-sm font-semibold whitespace-nowrap disabled:opacity-60"
           >
             <FileUp className="h-4 w-4" />
             {importing ? 'Importing PDF...' : 'Add PDF or Book'}

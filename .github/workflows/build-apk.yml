@@ -6,6 +6,9 @@ on:
     branches:
       - '**'
 
+permissions:
+  contents: write
+
 jobs:
   build-apk:
     runs-on: ubuntu-latest
@@ -43,7 +46,18 @@ jobs:
         working-directory: android
         run: gradle assembleDebug --no-daemon --stacktrace
 
-      - name: Upload Slate APK
+      - name: Publish Direct APK (No ZIP)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk Slate.apk
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest Slate.apk --clobber
+          else
+            gh release create latest Slate.apk --title "Slate Android App" --notes "Direct Slate APK download (no ZIP extraction needed)"
+          fi
+
+      - name: Upload Slate APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: Slate-Android-APK

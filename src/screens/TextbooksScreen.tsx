@@ -1,5 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { pdfjsLib, type PDFDocumentProxy } from '../pdf/pdfjs';
+import {
+  extractPdfTextPages,
+  isPdfFile,
+  loadPdfDocument,
+  toPdfBytes,
+  type PDFDocumentProxy,
+} from '../pdf/pdfjs';
 import {
   Bookmark,
   BookmarkCheck,
@@ -82,10 +88,14 @@ export const TextbooksScreen: React.FC<TextbooksScreenProps> = ({
       return;
     }
 
-    if (book.format === 'pdf' && blobRec.data instanceof ArrayBuffer) {
+    if (book.format === 'pdf') {
+      const bytes = toPdfBytes(blobRec.data);
+      if (!bytes || bytes.byteLength === 0) {
+        onToast('PDF data missing or corrupted');
+        return;
+      }
       try {
-        const loadingTask = pdfjsLib.getDocument({ data: blobRec.data.slice(0) });
-        const doc = await loadingTask.promise;
+        const doc = await loadPdfDocument(bytes);
         setPdfDoc(doc);
         const target = jumpToPage || book.lastPage || 1;
         setPageNum(Math.min(Math.max(1, target), doc.numPages));
@@ -93,7 +103,7 @@ export const TextbooksScreen: React.FC<TextbooksScreenProps> = ({
         onToast('Could not open PDF: ' + (err instanceof Error ? err.message : 'Unknown error'));
       }
     } else {
-      setTextContent(typeof blobRec.data === 'string' ? blobRec.data : '');
+      setTextContent(typeof blobRec.data === 'string' ? blobRec.data : book.extractedText || '');
       setPageNum(1);
     }
   };
@@ -132,25 +142,18 @@ export const TextbooksScreen: React.FC<TextbooksScreenProps> = ({
     if (!file) return;
     setImporting(true);
     try {
-      const isPdf = file.name.toLowerCase().endsWith('.pdf') || file.type === 'application/pdf';
+      const isPdf = await isPdfFile(file);
       const id = uid();
-      const title = file.name.replace(/\.(pdf|txt|md)$/i, '');
+      const rawName = (file.name || 'Imported Textbook').trim();
+      const title = rawName.replace(/\.(pdf|txt|md)$/i, '') || 'Untitled Textbook';
       const guessedSubject = guessSubjectIdFromTitle(title, settings.subjects);
 
       if (isPdf) {
         const buffer = await file.arrayBuffer();
-        const doc = await pdfjsLib.getDocument({ data: buffer.slice(0) }).promise;
+        const bytes = new Uint8Array(buffer);
+        const doc = await loadPdfDocument(bytes);
         // Extract text per page (up to 250 pages) so Novi AI can answer & cite exact page numbers
-        const pageTexts: string[] = [];
-        const maxExtract = Math.min(doc.numPages, 250);
-        for (let p = 1; p <= maxExtract; p++) {
-          const pg = await doc.getPage(p);
-          const tc = await pg.getTextContent();
-          const pageStr = tc.items
-            .map((it) => ('str' in it ? it.str : ''))
-            .join(' ');
-          pageTexts.push(pageStr);
-        }
+        const pageTexts = await extractPdfTextPages(doc, 250);
         const book: BookItem = {
           id,
           kind: 'textbook',
@@ -159,7 +162,7 @@ export const TextbooksScreen: React.FC<TextbooksScreenProps> = ({
           format: 'pdf',
           totalPages: doc.numPages,
           lastPage: 1,
-          size: file.size,
+          size: file.size || bytes.byteLength,
           addedAt: Date.now(),
           pageTexts,
           extractedText: pageTexts.join('\n').slice(0, 300000),

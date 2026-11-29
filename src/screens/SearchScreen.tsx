@@ -91,10 +91,11 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ settings, onNavigate
             ? excerptAround(note, q)
             : note || ocr || 'Handwritten stylus page';
 
+        const displayTitle = /^\d+$/.test(p.title.trim()) ? `Page ${p.title.trim()}` : p.title;
         out.push({
           id: p.id,
           kind: 'notebook',
-          title: p.title,
+          title: displayTitle,
           subtitle: `${subjectMap.get(p.subjectId) || 'Notebook'} · ${p.strokes.length} strokes${
             matchedOcr || (!note && ocr) ? ' · Handwritten OCR' : ''
           }`,

@@ -159,7 +159,14 @@ class MainActivity : AppCompatActivity() {
                 view: WebView,
                 request: WebResourceRequest
             ): WebResourceResponse? {
-                return assetLoader.shouldInterceptRequest(request.url)
+                val response = assetLoader.shouldInterceptRequest(request.url)
+                val path = request.url.path?.lowercase()
+                if (response != null && path != null) {
+                    if (path.endsWith(".mjs") || path.endsWith(".js")) {
+                        response.mimeType = "application/javascript"
+                    }
+                }
+                return response
             }
         }
 
