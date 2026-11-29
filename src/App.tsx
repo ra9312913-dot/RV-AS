@@ -20,7 +20,6 @@ import { SearchScreen } from './screens/SearchScreen';
 import { StudyToolsScreen } from './screens/StudyToolsScreen';
 import { PythonScreen } from './screens/PythonScreen';
 import { SettingsScreen } from './screens/SettingsScreen';
-import { PWAInstallButton } from './components/PWAInstallButton';
 
 const HOME_ROUTE: RouteEntry = { name: 'home', title: 'Slate' };
 
@@ -219,17 +218,14 @@ export default function App() {
           {current.title}
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
-          <PWAInstallButton variant="header" />
-          <button
-            type="button"
-            onClick={goHome}
-            className="slate-pill"
-          >
-            <Home className="h-[18px] w-[18px]" />
-            Home
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={goHome}
+          className="slate-pill"
+        >
+          <Home className="h-[18px] w-[18px]" />
+          Home
+        </button>
       </header>
 
       {/* Main Scrollable Viewport */}
