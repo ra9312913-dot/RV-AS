@@ -7,7 +7,6 @@ import {
   PenTool,
   Redo2,
   RotateCw,
-  Trash2,
   Undo2,
   X,
   ZoomIn,
@@ -797,19 +796,6 @@ export const StylusCanvas: React.FC<StylusCanvasProps> = ({
               className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl bg-[#f1f5f8] text-[#1d2b3a]"
             >
               <Download className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                if (strokes.length === 0) return;
-                setRedoStack([]);
-                onChangeStrokes([]);
-                onToast('Canvas cleared');
-              }}
-              aria-label="Clear canvas"
-              className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl bg-[#fdf0ee] text-[#b3402f]"
-            >
-              <Trash2 className="h-4 w-4" />
             </button>
           </div>
         </div>

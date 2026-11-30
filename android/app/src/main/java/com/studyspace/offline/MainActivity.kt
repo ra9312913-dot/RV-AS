@@ -16,6 +16,7 @@ import android.util.Base64
 import android.view.View
 import android.view.WindowManager
 import android.webkit.JavascriptInterface
+import android.webkit.PermissionRequest
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -37,6 +38,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
     private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
     private var pendingExport: Triple<String, ByteArray, String>? = null
+    private var pendingCameraPermissionRequest: PermissionRequest? = null
 
     private fun resolveDisplayName(uri: Uri): String {
         var name: String? = null
@@ -123,6 +125,20 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+    private val cameraPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            val req = pendingCameraPermissionRequest
+            pendingCameraPermissionRequest = null
+            if (req != null) {
+                if (granted) {
+                    req.grant(arrayOf(PermissionRequest.RESOURCE_VIDEO_CAPTURE))
+                } else {
+                    req.deny()
+                    Toast.makeText(this, "Camera permission is needed to scan equations", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+
     inner class AndroidNativeBridge {
         @JavascriptInterface
         fun saveBase64File(filename: String, base64Data: String, mimeType: String): Boolean {
@@ -204,6 +220,7 @@ class MainActivity : AppCompatActivity() {
             cacheMode = WebSettings.LOAD_DEFAULT
             builtInZoomControls = false
             displayZoomControls = false
+            mediaPlaybackRequiresUserGesture = false
         }
 
         webView.addJavascriptInterface(AndroidNativeBridge(), "AndroidNativeBridge")
@@ -224,8 +241,27 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // Enables <input type="file"> for importing PDFs, TXT/MD docs, and JSON backups on all Android tablets
+        // Enables <input type="file"> and live getUserMedia camera capture on Android tablets
         webView.webChromeClient = object : WebChromeClient() {
+            override fun onPermissionRequest(request: PermissionRequest?) {
+                if (request == null) return
+                if (request.resources.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE)) {
+                    val granted = ContextCompat.checkSelfPermission(
+                        this@MainActivity,
+                        Manifest.permission.CAMERA
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (granted) {
+                        request.grant(arrayOf(PermissionRequest.RESOURCE_VIDEO_CAPTURE))
+                    } else {
+                        pendingCameraPermissionRequest?.deny()
+                        pendingCameraPermissionRequest = request
+                        cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                    }
+                } else {
+                    request.deny()
+                }
+            }
+
             override fun onShowFileChooser(
                 webView: WebView?,
                 filePathCallback: ValueCallback<Array<Uri>>?,
@@ -234,9 +270,15 @@ class MainActivity : AppCompatActivity() {
                 fileChooserCallback?.onReceiveValue(null)
                 fileChooserCallback = filePathCallback
 
+                val prefersImage = fileChooserParams?.acceptTypes?.any {
+                    it.startsWith("image/")
+                } == true && fileChooserParams.acceptTypes.none { it == "*/*" || it.contains("pdf") }
+
+                val mimeFilter = if (prefersImage) "image/*" else "*/*"
+
                 val docIntent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
-                    type = "*/*"
+                    type = mimeFilter
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     if (fileChooserParams?.mode == FileChooserParams.MODE_OPEN_MULTIPLE) {
                         putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
@@ -248,10 +290,10 @@ class MainActivity : AppCompatActivity() {
                 } catch (_: Exception) {
                     val fallbackIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
                         addCategory(Intent.CATEGORY_OPENABLE)
-                        type = "*/*"
+                        type = mimeFilter
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }
-                    filePickerLauncher.launch(Intent.createChooser(fallbackIntent, "Select PDF or File"))
+                    filePickerLauncher.launch(Intent.createChooser(fallbackIntent, "Select File"))
                 }
                 return true
             }

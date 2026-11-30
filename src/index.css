@@ -226,9 +226,6 @@
     grid-column: span 2;
     grid-row: span 2;
   }
-  .slate-st-grid .slate-t6 {
-    grid-column: span 2;
-  }
 }
 
 .slate-book,

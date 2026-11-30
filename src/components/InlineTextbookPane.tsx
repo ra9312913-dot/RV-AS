@@ -16,17 +16,19 @@ import {
   ChevronLeft,
   ChevronRight,
   FileUp,
+  StickyNote as StickyIcon,
   X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import type { BlobRecord, BookItem, Stroke, Subject } from '../types';
+import type { BlobRecord, BookItem, StickyNote, Stroke, Subject } from '../types';
 import { dbAll, dbGet, dbPut, guessSubjectIdFromTitle, uid } from '../db/studyDb';
 import { AnnotatablePdfCanvas, type PdfOverlayTool } from './AnnotatablePdfCanvas';
+import { AnnotatableTextCanvas } from './AnnotatableTextCanvas';
+import { createStickyNote } from './TextbookStickyOverlay';
 
 export interface PdfHistoryHandle {
   undo: () => void;
-  clear: () => void;
   canUndo: boolean;
 }
 
@@ -67,6 +69,7 @@ export const InlineTextbookPane: React.FC<InlineTextbookPaneProps> = ({
   const [scale, setScale] = useState<number>(1.05);
   const [textZoom, setTextZoom] = useState<number>(1);
   const [importing, setImporting] = useState(false);
+  const [focusStickyId, setFocusStickyId] = useState<string | null>(null);
 
   const fileRef = useRef<HTMLInputElement | null>(null);
 
@@ -162,6 +165,38 @@ export const InlineTextbookPane: React.FC<InlineTextbookPaneProps> = ({
     await dbPut('books', updated);
   };
 
+  const handleSaveStickyNotes = async (nextNotes: StickyNote[]) => {
+    const current = activeBookRef.current;
+    if (!current) return;
+    const nextStickyMap = {
+      ...(current.stickyNotes || {}),
+    };
+    if (nextNotes.length === 0) {
+      delete nextStickyMap[pageNum];
+    } else {
+      nextStickyMap[pageNum] = nextNotes;
+    }
+    const updated: BookItem = { ...current, stickyNotes: nextStickyMap };
+    activeBookRef.current = updated;
+    setBooks((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
+    await dbPut('books', updated);
+  };
+
+  const handleQuickPasteSticky = async () => {
+    const current = activeBookRef.current;
+    if (!current) return;
+    const existing = current.stickyNotes?.[pageNum] || [];
+    const created = createStickyNote(
+      620 - (existing.length % 3) * 60,
+      110 + (existing.length % 4) * 80,
+      'amber',
+      ''
+    );
+    setFocusStickyId(created.id);
+    await handleSaveStickyNotes([...existing, created]);
+    onToast('Pasted small sticky note on textbook page');
+  };
+
   const toggleBookmark = async (targetPage = pageNum) => {
     const current = activeBookRef.current;
     if (!current) return;
@@ -180,17 +215,13 @@ export const InlineTextbookPane: React.FC<InlineTextbookPaneProps> = ({
   };
 
   const currentAnnotations = activeBook?.annotations?.[pageNum] || [];
+  const currentStickyNotes = activeBook?.stickyNotes?.[pageNum] || [];
 
   useEffect(() => {
     onRegisterActions?.({
       undo: () => {
         if (currentAnnotations.length === 0) return;
         handleSaveAnnotations(currentAnnotations.slice(0, -1));
-      },
-      clear: () => {
-        if (currentAnnotations.length === 0) return;
-        handleSaveAnnotations([]);
-        onToast('Cleared highlights on this textbook page');
       },
       canUndo: currentAnnotations.length > 0,
     });
@@ -418,14 +449,25 @@ export const InlineTextbookPane: React.FC<InlineTextbookPaneProps> = ({
             </div>
           )}
 
-          <button
-            type="button"
-            onClick={() => onAskAi(activeBook.title, pageNum)}
-            className="flex min-h-[36px] items-center gap-1 rounded-lg bg-[#1f4e79] px-2.5 text-xs font-medium text-white"
-          >
-            <Bot className="h-3.5 w-3.5" />
-            Novi AI
-          </button>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={handleQuickPasteSticky}
+              className="flex min-h-[36px] items-center gap-1 rounded-lg border border-[#cfd8dd] bg-white px-2 text-xs font-medium text-[#1d2b3a]"
+              title="Paste a small sticky note on this page"
+            >
+              <StickyIcon className="h-3.5 w-3.5 text-[#ff6b1a]" />
+              + Sticky
+            </button>
+            <button
+              type="button"
+              onClick={() => onAskAi(activeBook.title, pageNum)}
+              className="flex min-h-[36px] items-center gap-1 rounded-lg bg-[#1f4e79] px-2.5 text-xs font-medium text-white"
+            >
+              <Bot className="h-3.5 w-3.5" />
+              Novi AI
+            </button>
+          </div>
         </div>
       )}
 
@@ -464,24 +506,37 @@ export const InlineTextbookPane: React.FC<InlineTextbookPaneProps> = ({
           pageNum={pageNum}
           scale={scale}
           strokes={currentAnnotations}
+          stickyNotes={currentStickyNotes}
           fingerDraw={fingerDraw}
           externalTool={externalTool}
           externalColor={externalColor}
           externalWidth={externalWidth}
+          focusStickyId={focusStickyId}
           onInteract={onInteract}
           onChangeScale={setScale}
           onChangeStrokes={handleSaveAnnotations}
+          onChangeStickyNotes={handleSaveStickyNotes}
           onToast={onToast}
         />
       ) : (
-        <div className="max-h-[68vh] overflow-y-auto rounded-xl border border-[#d5dde2] bg-[#fdfefe] p-4">
-          <pre
-            className="whitespace-pre-wrap font-sans leading-relaxed text-[#1d2b3a]"
-            style={{ fontSize: `${Math.round(14 * textZoom)}px` }}
-          >
-            {textBody}
-          </pre>
-        </div>
+        <AnnotatableTextCanvas
+          hideToolbar
+          title={activeBook.title}
+          textContent={textBody}
+          scale={textZoom}
+          strokes={currentAnnotations}
+          stickyNotes={currentStickyNotes}
+          fingerDraw={fingerDraw}
+          externalTool={externalTool}
+          externalColor={externalColor}
+          externalWidth={externalWidth}
+          focusStickyId={focusStickyId}
+          onInteract={onInteract}
+          onChangeScale={setTextZoom}
+          onChangeStrokes={handleSaveAnnotations}
+          onChangeStickyNotes={handleSaveStickyNotes}
+          onToast={onToast}
+        />
       )}
     </div>
   );

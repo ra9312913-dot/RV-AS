@@ -55,6 +55,18 @@ export interface NotebookPage {
   updatedAt: number;
 }
 
+export type StickyNoteColor = 'amber' | 'mint' | 'sky' | 'rose';
+
+export interface StickyNote {
+  id: string;
+  x: number; // 0..1000 normalized page x
+  y: number; // 0..1000 normalized page y
+  text: string;
+  color: StickyNoteColor;
+  collapsed?: boolean;
+  updatedAt: number;
+}
+
 export interface BookItem {
   id: string;
   kind: 'textbook' | 'story';
@@ -71,6 +83,7 @@ export interface BookItem {
   bookmarks?: number[];
   bookmarkNotes?: Record<number, string>;
   annotations?: Record<number, Stroke[]>;
+  stickyNotes?: Record<number, StickyNote[]>;
 }
 
 export interface BlobRecord {
@@ -147,6 +160,7 @@ export type ScreenName =
   | 'textbooks'
   | 'library'
   | 'practicals'
+  | 'graph'
   | 'ai'
   | 'search'
   | 'study'

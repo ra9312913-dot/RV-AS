@@ -23,7 +23,7 @@ import {
   Ruler,
   ScanText,
   Square,
-  Trash2,
+  StickyNote as StickyIcon,
   Triangle,
   Type,
   Undo2,
@@ -122,7 +122,6 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
   const notebookCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const pdfActionsRef = useRef<PdfHistoryHandle>({
     undo: () => {},
-    clear: () => {},
     canUndo: false,
   });
 
@@ -350,17 +349,6 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
     updatePage({ strokes: [...activePage.strokes, next] });
   };
 
-  const handleUnifiedClear = () => {
-    if (dualView && activeTarget === 'textbook') {
-      pdfActionsRef.current.clear();
-      return;
-    }
-    if (!activePage || activePage.strokes.length === 0) return;
-    setRedoStack([]);
-    updatePage({ strokes: [] });
-    onToast('Notebook ink cleared');
-  };
-
   const handleExportPng = async () => {
     if (!activePage) return;
     const canvas = renderNotebookPageToCanvas(
@@ -388,7 +376,7 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
 
   const activeColors = tool === 'highlighter' ? HIGHLIGHT_COLORS : INK_COLORS;
   const currentColor = tool === 'highlighter' ? hiColor : penColor;
-  const notebookTool: InkTool = tool === 'read' || tool === 'type' ? 'pen' : tool;
+  const notebookTool: InkTool = tool === 'read' || tool === 'type' || tool === 'sticky' ? 'pen' : tool;
 
   return (
     <div className={`mx-auto space-y-2.5 pb-6 ${dualView ? 'max-w-[1440px]' : 'max-w-6xl'}`}>
@@ -548,23 +536,40 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
             Type
           </button>
           {dualView && (
-            <button
-              type="button"
-              onClick={() => {
-                setTool('read');
-                setGeometryTool(null);
-              }}
-              className={`flex min-h-[42px] items-center gap-1.5 rounded-xl px-3 text-sm font-medium whitespace-nowrap shrink-0 transition ${
-                tool === 'read' ? 'slate-btn-or' : 'slate-btn'
-              }`}
-              title="Scroll PDF with stylus without marking"
-            >
-              <MousePointer className="h-4 w-4" />
-              Scroll PDF
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setTool('read');
+                  setGeometryTool(null);
+                }}
+                className={`flex min-h-[42px] items-center gap-1.5 rounded-xl px-3 text-sm font-medium whitespace-nowrap shrink-0 transition ${
+                  tool === 'read' ? 'slate-btn-or' : 'slate-btn'
+                }`}
+                title="Scroll PDF with stylus without marking"
+              >
+                <MousePointer className="h-4 w-4" />
+                Scroll PDF
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setTool('sticky');
+                  setGeometryTool(null);
+                  setActiveTarget('textbook');
+                }}
+                className={`flex min-h-[42px] items-center gap-1.5 rounded-xl px-3 text-sm font-medium whitespace-nowrap shrink-0 transition ${
+                  tool === 'sticky' ? 'slate-btn-or' : 'slate-btn'
+                }`}
+                title="Tap on the side textbook page to paste a small sticky note"
+              >
+                <StickyIcon className="h-4 w-4" />
+                Sticky
+              </button>
+            </>
           )}
 
-          {tool !== 'eraser' && tool !== 'read' && (
+          {tool !== 'eraser' && tool !== 'read' && tool !== 'sticky' && (
             <>
               <div className="mx-0.5 h-6 w-px bg-[var(--line)]" />
               <div className="flex items-center gap-1.5 px-1">
@@ -710,15 +715,6 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
             title="Save page as PNG"
           >
             <Download className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            onClick={handleUnifiedClear}
-            aria-label="Clear ink"
-            className="flex min-h-[42px] min-w-[42px] items-center justify-center rounded-xl bg-[var(--danger-bg)] text-[var(--danger)]"
-            title={dualView ? `Clear (${activeTarget})` : 'Clear notebook page'}
-          >
-            <Trash2 className="h-4 w-4" />
           </button>
         </div>
       </div>

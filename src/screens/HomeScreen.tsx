@@ -1,11 +1,25 @@
-import React from 'react';
-import { BookOpen, BookText, Bot, Clock, Code2, FlaskConical, Search, Settings as SettingsIcon } from 'lucide-react';
+import React, { useState } from 'react';
+import {
+  BookOpen,
+  BookText,
+  Bot,
+  Clock,
+  Code2,
+  FlaskConical,
+  LineChart,
+  PenTool,
+  Search,
+  Settings as SettingsIcon,
+} from 'lucide-react';
 import type { AppSettings, RouteEntry, Subject } from '../types';
+import { ScratchPadModal, type ScratchSubjectId } from '../components/ScratchPadModal';
 
 interface HomeScreenProps {
   settings: AppSettings;
   counts: { pages: number; books: number; cards: number };
   onNavigate: (route: RouteEntry) => void;
+  onToggleFingerDraw?: () => void;
+  onToast?: (msg: string) => void;
 }
 
 function handleCardPointerMove(e: React.PointerEvent<HTMLButtonElement>) {
@@ -14,8 +28,25 @@ function handleCardPointerMove(e: React.PointerEvent<HTMLButtonElement>) {
   e.currentTarget.style.setProperty('--my', `${e.clientY - rect.top}px`);
 }
 
-export const HomeScreen: React.FC<HomeScreenProps> = ({ settings, onNavigate }) => {
+const SCRATCH_SUBJECTS: Array<{
+  id: ScratchSubjectId;
+  label: string;
+  sublabel: string;
+  icon: string;
+}> = [
+  { id: 'mat', label: 'Maths', sublabel: 'Grid rough sheet', icon: '📐' },
+  { id: 'phy', label: 'Physics', sublabel: 'Derivations & rough steps', icon: '🔭' },
+  { id: 'che', label: 'Chemistry', sublabel: 'Equations & mole work', icon: '🧪' },
+];
+
+export const HomeScreen: React.FC<HomeScreenProps> = ({
+  settings,
+  onNavigate,
+  onToggleFingerDraw,
+  onToast,
+}) => {
   const subjects: Subject[] = settings.subjects || [];
+  const [scratchSubject, setScratchSubject] = useState<ScratchSubjectId | null>(null);
 
   const studyItems: Array<{
     key: string;
@@ -32,32 +63,32 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ settings, onNavigate }) 
       route: { name: 'ai', title: 'Novi AI' },
     },
     {
-      key: 'textbooks',
+      key: 'graph',
       tileClass: 'slate-t2',
-      label: 'My Textbooks',
+      label: 'Geometry Grapher',
+      icon: <LineChart className="h-[28px] w-[28px]" />,
+      route: { name: 'graph', title: 'Geometry & Graphing' },
+    },
+    {
+      key: 'textbooks',
+      tileClass: 'slate-t3',
+      label: 'Textbooks',
       icon: <BookOpen className="h-[28px] w-[28px]" />,
-      route: { name: 'textbooks', title: 'My Textbooks' },
+      route: { name: 'textbooks', title: 'Textbooks' },
     },
     {
       key: 'library',
-      tileClass: 'slate-t3',
+      tileClass: 'slate-t4',
       label: 'Library',
       icon: <BookText className="h-[28px] w-[28px]" />,
       route: { name: 'library', title: 'Library' },
     },
     {
       key: 'python',
-      tileClass: 'slate-t4',
+      tileClass: 'slate-t5',
       label: 'Python Lab',
       icon: <Code2 className="h-[28px] w-[28px]" />,
       route: { name: 'python', title: 'Python Lab' },
-    },
-    {
-      key: 'search',
-      tileClass: 'slate-t5',
-      label: 'Search',
-      icon: <Search className="h-[28px] w-[28px]" />,
-      route: { name: 'search', title: 'Search' },
     },
     {
       key: 'practicals',
@@ -67,15 +98,22 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ settings, onNavigate }) 
       route: { name: 'practicals', title: 'Practical Records' },
     },
     {
-      key: 'study',
+      key: 'search',
       tileClass: 'slate-t7',
+      label: 'Search',
+      icon: <Search className="h-[28px] w-[28px]" />,
+      route: { name: 'search', title: 'Search' },
+    },
+    {
+      key: 'study',
+      tileClass: 'slate-t8',
       label: 'Study Tools',
       icon: <Clock className="h-[28px] w-[28px]" />,
       route: { name: 'study', title: 'Study Tools' },
     },
     {
       key: 'settings',
-      tileClass: 'slate-t8',
+      tileClass: 'slate-t9',
       label: 'Settings',
       icon: <SettingsIcon className="h-[28px] w-[28px]" />,
       route: { name: 'settings', title: 'Settings' },
@@ -130,6 +168,40 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ settings, onNavigate }) 
         </div>
       </section>
 
+      {/* Small Rough-Work Scratch Pad Section */}
+      <section>
+        <h2 className="slate-section-heading">
+          <span>Scratch Pad</span>
+          <span className="slate-count-tag tabular-nums">03</span>
+        </h2>
+
+        <div className="grid gap-3.5 sm:grid-cols-3">
+          {SCRATCH_SUBJECTS.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onPointerMove={handleCardPointerMove}
+              onClick={() => setScratchSubject(item.id)}
+              className="slate-tile flex min-h-[112px] flex-row items-center justify-between gap-3 px-5 py-4"
+            >
+              <div className="flex items-center gap-3.5">
+                <span className="slate-badge text-2xl" aria-hidden="true">
+                  {item.icon}
+                </span>
+                <div className="text-left">
+                  <div className="slate-tile-label text-base">{item.label} Rough Pad</div>
+                  <div className="text-xs opacity-70">{item.sublabel}</div>
+                </div>
+              </div>
+              <span className="inline-flex items-center gap-1 rounded-full border border-[var(--line)] px-2.5 py-1 text-[11px] font-semibold">
+                <PenTool className="h-3 w-3 text-[var(--or)]" />
+                Open
+              </span>
+            </button>
+          ))}
+        </div>
+      </section>
+
       {/* Study */}
       <section>
         <h2 className="slate-section-heading">
@@ -153,6 +225,15 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ settings, onNavigate }) 
           ))}
         </div>
       </section>
+
+      <ScratchPadModal
+        open={scratchSubject !== null}
+        initialSubject={scratchSubject || 'mat'}
+        fingerDraw={!!settings.fingerDraw}
+        onToggleFingerDraw={onToggleFingerDraw}
+        onClose={() => setScratchSubject(null)}
+        onToast={onToast}
+      />
     </div>
   );
 };

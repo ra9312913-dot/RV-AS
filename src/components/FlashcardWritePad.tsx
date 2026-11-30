@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Eraser, Hand, PenTool, ScanText, Trash2, Undo2 } from 'lucide-react';
+import { Eraser, Hand, PenTool, ScanText, Undo2 } from 'lucide-react';
 import type { InkTool, Stroke, StrokePoint } from '../types';
 import { uid } from '../db/studyDb';
 import { renderStroke } from '../utils/canvasRender';
@@ -277,18 +277,6 @@ export const FlashcardWritePad: React.FC<FlashcardWritePadProps> = ({
             className="slate-btn flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg disabled:opacity-40"
           >
             <Undo2 className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            disabled={strokes.length === 0}
-            onClick={() => {
-              lastOcrSigRef.current = '';
-              onChangeStrokes([]);
-            }}
-            aria-label={`Clear ${label}`}
-            className="flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg bg-[var(--danger-bg)] text-[var(--danger)] disabled:opacity-40"
-          >
-            <Trash2 className="h-3.5 w-3.5" />
           </button>
           <button
             type="button"

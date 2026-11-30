@@ -140,7 +140,23 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ settings, onNavigate
         }
       }
 
-      const hay = `${subjectName} ${b.title} ${b.author || ''} ${b.extractedText}`.toLowerCase();
+      const stickyText = Object.values(b.stickyNotes || {})
+        .flat()
+        .map((n) => n.text)
+        .filter(Boolean)
+        .join(' ');
+      if (matchedPage === undefined && b.stickyNotes) {
+        for (const [pgStr, notes] of Object.entries(b.stickyNotes)) {
+          const hit = (notes || []).find((n) => n.text.toLowerCase().includes(q));
+          if (hit) {
+            matchedPage = Number(pgStr);
+            matchedSnippet = `Sticky note: ${excerptAround(hit.text, q, 140)}`;
+            break;
+          }
+        }
+      }
+
+      const hay = `${subjectName} ${b.title} ${b.author || ''} ${b.extractedText} ${stickyText}`.toLowerCase();
       if (hay.includes(q) || matchedPage !== undefined) {
         out.push({
           id: b.id,
@@ -188,7 +204,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ settings, onNavigate
     } else if (r.kind === 'textbook') {
       onNavigate({
         name: 'textbooks',
-        title: 'My Textbooks',
+        title: 'Textbooks',
         initialId: r.id,
         initialPage: r.page,
       });

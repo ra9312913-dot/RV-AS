@@ -17,6 +17,7 @@ import { NotebookScreen } from './screens/NotebookScreen';
 import { TextbooksScreen } from './screens/TextbooksScreen';
 import { LibraryScreen } from './screens/LibraryScreen';
 import { PracticalRecordsScreen } from './screens/PracticalRecordsScreen';
+import { GraphingScreen } from './screens/GraphingScreen';
 import { AiTutorScreen } from './screens/AiTutorScreen';
 import { SearchScreen } from './screens/SearchScreen';
 import { StudyToolsScreen } from './screens/StudyToolsScreen';
@@ -236,7 +237,13 @@ export default function App() {
         className="flex-1 overflow-y-auto px-4 py-6 sm:px-6 sm:py-8 pb-[calc(48px+env(safe-area-inset-bottom,0px))]"
       >
         {current.name === 'home' && (
-          <HomeScreen settings={settings} counts={counts} onNavigate={navigate} />
+          <HomeScreen
+            settings={settings}
+            counts={counts}
+            onNavigate={navigate}
+            onToggleFingerDraw={handleToggleFingerDraw}
+            onToast={showToast}
+          />
         )}
 
         {current.name === 'notebook' && current.subject && (
@@ -278,6 +285,14 @@ export default function App() {
         {current.name === 'practicals' && (
           <PracticalRecordsScreen
             settings={settings}
+            onToggleFingerDraw={handleToggleFingerDraw}
+            onToast={showToast}
+          />
+        )}
+
+        {current.name === 'graph' && (
+          <GraphingScreen
+            fingerDraw={!!settings.fingerDraw}
             onToggleFingerDraw={handleToggleFingerDraw}
             onToast={showToast}
           />

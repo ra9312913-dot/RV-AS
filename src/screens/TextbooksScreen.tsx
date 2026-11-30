@@ -16,15 +16,26 @@ import {
   ChevronLeft,
   ChevronRight,
   FileUp,
+  Plus,
+  StickyNote as StickyIcon,
   Trash2,
   X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import type { AppSettings, BlobRecord, BookItem, RouteEntry, Stroke } from '../types';
+import type {
+  AppSettings,
+  BlobRecord,
+  BookItem,
+  RouteEntry,
+  StickyNote,
+  Stroke,
+} from '../types';
 import { dbAll, dbDel, dbGet, dbPut, fmtBytes, guessSubjectIdFromTitle, uid } from '../db/studyDb';
 import { ConfirmModal } from '../components/PinModal';
 import { AnnotatablePdfCanvas } from '../components/AnnotatablePdfCanvas';
+import { AnnotatableTextCanvas } from '../components/AnnotatableTextCanvas';
+import { createStickyNote, getStickyTheme } from '../components/TextbookStickyOverlay';
 
 interface TextbooksScreenProps {
   settings: AppSettings;
@@ -58,6 +69,9 @@ export const TextbooksScreen: React.FC<TextbooksScreenProps> = ({
   const [importing, setImporting] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<BookItem | null>(null);
   const [showBookmarks, setShowBookmarks] = useState(false);
+  const [showStickyList, setShowStickyList] = useState(false);
+  const [focusStickyId, setFocusStickyId] = useState<string | null>(null);
+  const [subjectFilter, setSubjectFilter] = useState<string>('all');
   const [jumpInput, setJumpInput] = useState('');
   const [editingBookmarkLabel, setEditingBookmarkLabel] = useState<number | null>(null);
   const [bookmarkLabelDraft, setBookmarkLabelDraft] = useState('');
@@ -148,6 +162,39 @@ export const TextbooksScreen: React.FC<TextbooksScreenProps> = ({
     setActiveBook(updated);
     await dbPut('books', updated);
     setBooks((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
+  };
+
+  const handleSaveStickyNotes = async (nextNotes: StickyNote[], targetPage = pageNum) => {
+    const current = activeBookRef.current;
+    if (!current) return;
+    const nextStickyMap = {
+      ...(current.stickyNotes || {}),
+    };
+    if (nextNotes.length === 0) {
+      delete nextStickyMap[targetPage];
+    } else {
+      nextStickyMap[targetPage] = nextNotes;
+    }
+    const updated: BookItem = { ...current, stickyNotes: nextStickyMap };
+    activeBookRef.current = updated;
+    setActiveBook(updated);
+    await dbPut('books', updated);
+    setBooks((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
+  };
+
+  const handleQuickPasteSticky = async () => {
+    const current = activeBookRef.current;
+    if (!current) return;
+    const existing = current.stickyNotes?.[pageNum] || [];
+    const created = createStickyNote(
+      650 - (existing.length % 3) * 65,
+      115 + (existing.length % 4) * 85,
+      'amber',
+      ''
+    );
+    setFocusStickyId(created.id);
+    await handleSaveStickyNotes([...existing, created], pageNum);
+    onToast('Pasted small sticky note on this page');
   };
 
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -273,6 +320,15 @@ export const TextbooksScreen: React.FC<TextbooksScreenProps> = ({
   if (activeBook) {
     const savedBookmarks = activeBook.bookmarks || [];
     const isBookmarked = savedBookmarks.includes(pageNum);
+    const allStickyEntries = Object.entries(activeBook.stickyNotes || {})
+      .flatMap(([pg, list]) =>
+        (list || []).map((note) => ({
+          page: Number(pg),
+          note,
+        }))
+      )
+      .sort((a, b) => a.page - b.page || b.note.updatedAt - a.note.updatedAt);
+
     return (
       <div className="mx-auto max-w-5xl space-y-3 pb-8">
         <div className="slate-card flex flex-wrap items-center justify-between gap-2 p-3">
@@ -286,6 +342,8 @@ export const TextbooksScreen: React.FC<TextbooksScreenProps> = ({
                 setPdfError(null);
                 setPdfLoading(false);
                 setShowBookmarks(false);
+                setShowStickyList(false);
+                setFocusStickyId(null);
               }}
               className="slate-btn flex min-h-[44px] items-center gap-1 rounded-xl px-3.5 text-sm font-medium whitespace-nowrap shrink-0"
             >
@@ -319,57 +377,80 @@ export const TextbooksScreen: React.FC<TextbooksScreenProps> = ({
                 >
                   <ChevronRight className="h-5 w-5" />
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setScale((s) => Math.max(0.55, +(s - 0.2).toFixed(2)))}
-                  aria-label="Zoom out"
-                  className="slate-btn flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl"
-                >
-                  <ZoomOut className="h-4 w-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setScale(1.2)}
-                  className="min-h-[44px] px-2 text-xs font-medium text-[var(--ink)] tabular-nums"
-                  title="Reset zoom"
-                >
-                  {Math.round(scale * 100)}%
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setScale((s) => Math.min(3.0, +(s + 0.2).toFixed(2)))}
-                  aria-label="Zoom in"
-                  className="slate-btn flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl"
-                >
-                  <ZoomIn className="h-4 w-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => toggleBookmark(pageNum)}
-                  className={`flex min-h-[44px] items-center gap-1.5 rounded-xl px-3 text-sm font-medium whitespace-nowrap shrink-0 transition ${
-                    isBookmarked ? 'slate-btn-or' : 'slate-btn'
-                  }`}
-                  title={isBookmarked ? 'Remove bookmark on this page' : 'Bookmark this page'}
-                >
-                  {isBookmarked ? (
-                    <BookmarkCheck className="h-4 w-4" />
-                  ) : (
-                    <Bookmark className="h-4 w-4" />
-                  )}
-                  {isBookmarked ? 'Saved' : 'Save Page'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowBookmarks((v) => !v)}
-                  className={`flex min-h-[44px] items-center gap-1.5 rounded-xl px-3 text-sm font-medium whitespace-nowrap shrink-0 transition tabular-nums ${
-                    showBookmarks ? 'slate-btn-inv' : 'slate-btn'
-                  }`}
-                  title="Open saved bookmarks and page jumper"
-                >
-                  Bookmarks ({savedBookmarks.length})
-                </button>
               </>
             )}
+
+            <button
+              type="button"
+              onClick={() => setScale((s) => Math.max(0.55, +(s - 0.15).toFixed(2)))}
+              aria-label="Zoom out"
+              className="slate-btn flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl"
+            >
+              <ZoomOut className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setScale(activeBook.format === 'pdf' ? 1.2 : 1)}
+              className="min-h-[44px] px-2 text-xs font-medium text-[var(--ink)] tabular-nums"
+              title="Reset zoom"
+            >
+              {Math.round(scale * 100)}%
+            </button>
+            <button
+              type="button"
+              onClick={() => setScale((s) => Math.min(3.0, +(s + 0.15).toFixed(2)))}
+              aria-label="Zoom in"
+              className="slate-btn flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl"
+            >
+              <ZoomIn className="h-4 w-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => toggleBookmark(pageNum)}
+              className={`flex min-h-[44px] items-center gap-1.5 rounded-xl px-3 text-sm font-medium whitespace-nowrap shrink-0 transition ${
+                isBookmarked ? 'slate-btn-or' : 'slate-btn'
+              }`}
+              title={isBookmarked ? 'Remove bookmark on this page' : 'Bookmark this page'}
+            >
+              {isBookmarked ? (
+                <BookmarkCheck className="h-4 w-4" />
+              ) : (
+                <Bookmark className="h-4 w-4" />
+              )}
+              {isBookmarked ? 'Saved' : 'Save Page'}
+            </button>
+
+            {pdfDoc && (
+              <button
+                type="button"
+                onClick={() => {
+                  setShowBookmarks((v) => !v);
+                  setShowStickyList(false);
+                }}
+                className={`flex min-h-[44px] items-center gap-1.5 rounded-xl px-3 text-sm font-medium whitespace-nowrap shrink-0 transition tabular-nums ${
+                  showBookmarks ? 'slate-btn-inv' : 'slate-btn'
+                }`}
+                title="Open saved bookmarks and page jumper"
+              >
+                Bookmarks ({savedBookmarks.length})
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                setShowStickyList((v) => !v);
+                setShowBookmarks(false);
+              }}
+              className={`flex min-h-[44px] items-center gap-1.5 rounded-xl px-3 text-sm font-medium whitespace-nowrap shrink-0 transition tabular-nums ${
+                showStickyList ? 'slate-btn-inv' : 'slate-btn'
+              }`}
+              title="View all pasted sticky notes in this textbook"
+            >
+              <StickyIcon className="h-4 w-4 text-[var(--or)]" />
+              Sticky Notes ({allStickyEntries.length})
+            </button>
 
             <button
               type="button"
@@ -388,6 +469,94 @@ export const TextbooksScreen: React.FC<TextbooksScreenProps> = ({
             </button>
           </div>
         </div>
+
+        {/* All Sticky Notes Panel */}
+        {showStickyList && (
+          <div className="slate-card space-y-3 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-[var(--ink)]">
+                  Pasted Sticky Notes
+                </h3>
+                <p className="text-xs text-[var(--mute)]">
+                  Tap any note to jump directly to that page, or paste a new note on page {pageNum}.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleQuickPasteSticky}
+                className="slate-btn-or flex min-h-[40px] items-center gap-1.5 rounded-xl px-3.5 text-xs font-medium whitespace-nowrap shrink-0"
+              >
+                <Plus className="h-4 w-4" />
+                Paste Sticky on Page {pageNum}
+              </button>
+            </div>
+
+            {allStickyEntries.length === 0 ? (
+              <p className="slate-subcard border-dashed px-3.5 py-3 text-xs text-[var(--mute)]">
+                No sticky notes pasted yet. Select <strong>Sticky</strong> in the page toolbar below and tap anywhere on the page to paste one.
+              </p>
+            ) : (
+              <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                {allStickyEntries.map(({ page, note }) => {
+                  const theme = getStickyTheme(note.color);
+                  return (
+                    <div
+                      key={note.id}
+                      style={{
+                        backgroundColor: theme.bodyBg,
+                        borderColor: theme.border,
+                      }}
+                      className="flex flex-col justify-between gap-1.5 rounded-xl border p-2.5 text-[#1c1917]"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            if (pdfDoc && page !== pageNum) {
+                              await changePage(page);
+                            }
+                            if (note.collapsed) {
+                              const pageList = activeBook.stickyNotes?.[page] || [];
+                              await handleSaveStickyNotes(
+                                pageList.map((n) =>
+                                  n.id === note.id ? { ...n, collapsed: false } : n
+                                ),
+                                page
+                              );
+                            }
+                            setFocusStickyId(note.id);
+                          }}
+                          className="flex flex-1 items-center gap-1.5 text-left text-xs font-semibold tabular-nums"
+                        >
+                          <StickyIcon className="h-3.5 w-3.5 shrink-0" />
+                          <span>Page {page}</span>
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="Delete sticky note"
+                          onClick={() => {
+                            const pageList = activeBook.stickyNotes?.[page] || [];
+                            handleSaveStickyNotes(
+                              pageList.filter((n) => n.id !== note.id),
+                              page
+                            );
+                          }}
+                          className="flex h-6 w-6 items-center justify-center rounded hover:bg-black/10"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                      <p className="line-clamp-3 text-xs leading-snug text-[#292524]">
+                        {note.text.trim() || 'Empty sticky note — tap Page link to edit'}
+                      </p>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Bookmarks & Page Jump Panel */}
         {pdfDoc && showBookmarks && (
@@ -540,148 +709,228 @@ export const TextbooksScreen: React.FC<TextbooksScreenProps> = ({
                 pageNum={pageNum}
                 scale={scale}
                 strokes={activeBook.annotations?.[pageNum] || []}
+                stickyNotes={activeBook.stickyNotes?.[pageNum] || []}
                 fingerDraw={!!settings.fingerDraw}
                 onToggleFingerDraw={onToggleFingerDraw}
                 onChangeScale={setScale}
                 onChangeStrokes={handleSaveAnnotations}
+                onChangeStickyNotes={(next) => handleSaveStickyNotes(next, pageNum)}
+                focusStickyId={focusStickyId}
                 onToast={onToast}
               />
             </div>
           ) : null
         ) : (
-          <div className="slate-card p-6">
-            <pre className="whitespace-pre-wrap font-sans text-base leading-relaxed text-[var(--ink)]">
-              {textContent}
-            </pre>
+          <div className="slate-card p-3">
+            <AnnotatableTextCanvas
+              title={activeBook.title}
+              textContent={textContent}
+              scale={scale > 2.2 ? 1.1 : scale}
+              strokes={activeBook.annotations?.[pageNum] || []}
+              stickyNotes={activeBook.stickyNotes?.[pageNum] || []}
+              fingerDraw={!!settings.fingerDraw}
+              onToggleFingerDraw={onToggleFingerDraw}
+              onChangeScale={setScale}
+              onChangeStrokes={handleSaveAnnotations}
+              onChangeStickyNotes={(next) => handleSaveStickyNotes(next, pageNum)}
+              focusStickyId={focusStickyId}
+              onToast={onToast}
+            />
           </div>
         )}
       </div>
     );
   }
 
+  const filteredBooks =
+    subjectFilter === 'all'
+      ? books
+      : subjectFilter === 'unassigned'
+      ? books.filter((b) => !b.subjectId)
+      : books.filter((b) => b.subjectId === subjectFilter);
+
   return (
     <div className="mx-auto max-w-5xl space-y-4 pb-8">
-      <div className="slate-card flex flex-wrap items-center justify-between gap-3 p-4">
-        <div>
-          <h2 className="font-serif-display text-2xl italic tracking-tight text-[var(--ink)]">
-            Offline Textbooks
-          </h2>
-          <p className="text-sm text-[var(--mute)]">
-            Import PDF or text study files once. Everything stays stored locally inside this device.
-          </p>
+      <div className="slate-card space-y-3 p-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="font-serif-display text-2xl italic tracking-tight text-[var(--ink)]">
+              Textbooks
+            </h2>
+            <p className="text-sm text-[var(--mute)]">
+              Open any textbook to highlight, annotate with stylus or pen, and paste small sticky notes offline.
+            </p>
+          </div>
+          <div>
+            <input
+              ref={fileRef}
+              type="file"
+              accept="application/pdf,.pdf,text/plain,.txt,.md,*/*"
+              onChange={handleImportFile}
+              className="hidden"
+            />
+            <button
+              type="button"
+              disabled={importing}
+              onClick={() => fileRef.current?.click()}
+              className="slate-btn-or flex min-h-[46px] items-center gap-2 rounded-xl px-4 text-base font-medium whitespace-nowrap shrink-0 disabled:opacity-60"
+            >
+              <FileUp className="h-5 w-5" />
+              {importing ? 'Importing...' : 'Import PDF / Guide'}
+            </button>
+          </div>
         </div>
-        <div>
-          <input
-            ref={fileRef}
-            type="file"
-            accept="application/pdf,.pdf,text/plain,.txt,.md,*/*"
-            onChange={handleImportFile}
-            className="hidden"
-          />
-          <button
-            type="button"
-            disabled={importing}
-            onClick={() => fileRef.current?.click()}
-            className="slate-btn-or flex min-h-[46px] items-center gap-2 rounded-xl px-4 text-base font-medium whitespace-nowrap shrink-0 disabled:opacity-60"
-          >
-            <FileUp className="h-5 w-5" />
-            {importing ? 'Importing...' : 'Import PDF / Guide'}
-          </button>
-        </div>
+
+        {books.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 border-t border-[var(--line)] pt-3">
+            <button
+              type="button"
+              onClick={() => setSubjectFilter('all')}
+              className={`min-h-[38px] rounded-xl px-3 text-xs font-medium whitespace-nowrap shrink-0 ${
+                subjectFilter === 'all' ? 'slate-btn-inv' : 'slate-btn'
+              }`}
+            >
+              All ({books.length})
+            </button>
+            {settings.subjects.map((s) => {
+              const count = books.filter((b) => b.subjectId === s.id).length;
+              if (count === 0) return null;
+              return (
+                <button
+                  key={s.id}
+                  type="button"
+                  onClick={() => setSubjectFilter(s.id)}
+                  className={`min-h-[38px] rounded-xl px-3 text-xs font-medium whitespace-nowrap shrink-0 ${
+                    subjectFilter === s.id ? 'slate-btn-or' : 'slate-btn'
+                  }`}
+                >
+                  {s.icon} {s.name} ({count})
+                </button>
+              );
+            })}
+            {books.some((b) => !b.subjectId) && (
+              <button
+                type="button"
+                onClick={() => setSubjectFilter('unassigned')}
+                className={`min-h-[38px] rounded-xl px-3 text-xs font-medium whitespace-nowrap shrink-0 ${
+                  subjectFilter === 'unassigned' ? 'slate-btn-or' : 'slate-btn'
+                }`}
+              >
+                General ({books.filter((b) => !b.subjectId).length})
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
-      {books.length === 0 ? (
+      {filteredBooks.length === 0 ? (
         <div className="slate-card p-12 text-center text-[var(--mute)]">
-          No textbooks yet. Tap &ldquo;Import PDF / Guide&rdquo; to add a local PDF file.
+          {books.length === 0
+            ? 'No textbooks yet. Tap "Import PDF / Guide" to add a local PDF or text study file.'
+            : 'No textbooks tagged under this subject yet.'}
         </div>
       ) : (
         <div className="grid gap-3 sm:grid-cols-2">
-          {books.map((book) => (
-            <div
-              key={book.id}
-              className="slate-card flex flex-col justify-between gap-3 p-4"
-            >
-              <div className="flex items-center justify-between gap-3">
-                <button
-                  type="button"
-                  onClick={() => openBook(book)}
-                  className="flex min-w-0 flex-1 items-center gap-3 text-left"
-                >
-                  <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-[var(--inv)] text-[var(--invt)]">
-                    <BookOpen className="h-6 w-6 text-[var(--or)]" />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="truncate text-base font-semibold text-[var(--ink)]">{book.title}</div>
-                    <div className="mt-0.5 text-xs text-[var(--mute)] tabular-nums">
-                      {book.format.toUpperCase()} · {book.totalPages}{' '}
-                      {book.totalPages === 1 ? 'page' : 'pages'} · Page {book.lastPage} ·{' '}
-                      {fmtBytes(book.size)}
-                      {book.bookmarks && book.bookmarks.length > 0
-                        ? ` · ${book.bookmarks.length} ${book.bookmarks.length === 1 ? 'bookmark' : 'bookmarks'}`
-                        : ''}
-                      {book.annotations && Object.keys(book.annotations).length > 0
-                        ? ` · ${Object.keys(book.annotations).length} marked`
-                        : ''}
+          {filteredBooks.map((book) => {
+            const stickyCount = Object.values(book.stickyNotes || {}).reduce(
+              (sum, arr) => sum + (arr?.length || 0),
+              0
+            );
+            const markedPages = Object.keys(book.annotations || {}).length;
+            return (
+              <div
+                key={book.id}
+                className="slate-card flex flex-col justify-between gap-3 p-4"
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <button
+                    type="button"
+                    onClick={() => openBook(book)}
+                    className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                  >
+                    <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-[var(--inv)] text-[var(--invt)]">
+                      <BookOpen className="h-6 w-6 text-[var(--or)]" />
                     </div>
-                  </div>
-                </button>
-                <button
-                  type="button"
-                  aria-label={`Delete ${book.title}`}
-                  onClick={() => setConfirmDelete(book)}
-                  className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl bg-[var(--danger-bg)] text-[var(--danger)]"
-                >
-                  <Trash2 className="h-4 w-4" />
-                </button>
-              </div>
-
-              {book.bookmarks && book.bookmarks.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-xs font-medium text-[var(--mute)]">Bookmarks:</span>
-                  {book.bookmarks.slice(0, 5).map((bp) => (
-                    <button
-                      key={bp}
-                      type="button"
-                      onClick={() => openBook(book, bp)}
-                      className="min-h-[32px] rounded-lg border border-[var(--or)]/40 bg-[var(--or-soft)] px-2.5 text-xs font-medium text-[var(--ink)] tabular-nums"
-                      title={book.bookmarkNotes?.[bp] || `Jump to page ${bp}`}
-                    >
-                      p.{bp}
-                      {book.bookmarkNotes?.[bp] ? ` (${book.bookmarkNotes[bp]})` : ''}
-                    </button>
-                  ))}
-                  {book.bookmarks.length > 5 && (
-                    <span className="text-xs text-[var(--mute)]">+{book.bookmarks.length - 5} more</span>
-                  )}
+                    <div className="min-w-0">
+                      <div className="truncate text-base font-semibold text-[var(--ink)]">{book.title}</div>
+                      <div className="mt-0.5 text-xs text-[var(--mute)] tabular-nums">
+                        {book.format.toUpperCase()} · {book.totalPages}{' '}
+                        {book.totalPages === 1 ? 'page' : 'pages'} · Page {book.lastPage} ·{' '}
+                        {fmtBytes(book.size)}
+                        {stickyCount > 0
+                          ? ` · ${stickyCount} ${stickyCount === 1 ? 'sticky note' : 'sticky notes'}`
+                          : ''}
+                        {markedPages > 0 ? ` · ${markedPages} marked` : ''}
+                      </div>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Delete ${book.title}`}
+                    onClick={() => setConfirmDelete(book)}
+                    className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl bg-[var(--danger-bg)] text-[var(--danger)]"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
                 </div>
-              )}
 
-              <div className="flex items-center justify-between gap-2 border-t border-[var(--line)] pt-2.5">
-                <label className="text-xs font-medium text-[var(--mute)]">Subject Tag:</label>
-                <select
-                  aria-label={`Subject for ${book.title}`}
-                  value={book.subjectId || ''}
-                  onChange={async (e) => {
-                    const updated: BookItem = {
-                      ...book,
-                      subjectId: e.target.value || undefined,
-                    };
-                    await dbPut('books', updated);
-                    setBooks((prev) => prev.map((b) => (b.id === book.id ? updated : b)));
-                    onToast('Updated textbook subject');
-                  }}
-                  className="slate-input min-h-[38px] px-2.5 text-xs font-medium"
-                >
-                  <option value="">General / Unassigned</option>
-                  {settings.subjects.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.icon} {s.name}
-                    </option>
-                  ))}
-                </select>
+                {book.bookmarks && book.bookmarks.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-xs font-medium text-[var(--mute)]">Bookmarks:</span>
+                    {book.bookmarks.slice(0, 5).map((bp) => (
+                      <button
+                        key={bp}
+                        type="button"
+                        onClick={() => openBook(book, bp)}
+                        className="min-h-[32px] rounded-lg border border-[var(--or)]/40 bg-[var(--or-soft)] px-2.5 text-xs font-medium text-[var(--ink)] tabular-nums"
+                        title={book.bookmarkNotes?.[bp] || `Jump to page ${bp}`}
+                      >
+                        p.{bp}
+                        {book.bookmarkNotes?.[bp] ? ` (${book.bookmarkNotes[bp]})` : ''}
+                      </button>
+                    ))}
+                    {book.bookmarks.length > 5 && (
+                      <span className="text-xs text-[var(--mute)]">+{book.bookmarks.length - 5} more</span>
+                    )}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--line)] pt-2.5">
+                  <div className="flex items-center gap-2">
+                    <label className="text-xs font-medium text-[var(--mute)]">Subject:</label>
+                    <select
+                      aria-label={`Subject for ${book.title}`}
+                      value={book.subjectId || ''}
+                      onChange={async (e) => {
+                        const updated: BookItem = {
+                          ...book,
+                          subjectId: e.target.value || undefined,
+                        };
+                        await dbPut('books', updated);
+                        setBooks((prev) => prev.map((b) => (b.id === book.id ? updated : b)));
+                        onToast('Updated textbook subject');
+                      }}
+                      className="slate-input min-h-[38px] px-2.5 text-xs font-medium"
+                    >
+                      <option value="">General</option>
+                      {settings.subjects.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.icon} {s.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => openBook(book)}
+                    className="slate-btn-inv min-h-[38px] rounded-xl px-3 text-xs font-medium whitespace-nowrap shrink-0"
+                  >
+                    Open &amp; Annotate
+                  </button>
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
 

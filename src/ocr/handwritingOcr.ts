@@ -931,6 +931,36 @@ const HANDWRITTEN_PROTOTYPES: Array<[string, string]> = [
   ['9', '74,34 52,12 24,24 22,46 48,56 74,40|74,20 72,90'],
   ['9', '74,34 50,12 24,24 22,46 50,54 74,36 70,86'],
 
+  // Authentic cursive & connected-handwriting forms (with entry/exit ligature curves)
+  ['a', '10,74 28,58 66,30 42,22 20,44 20,76 44,86 68,54 72,26 70,76 88,78'],
+  ['b', '12,78 36,36 50,10 38,14 26,52 24,84 48,88 72,72 64,48 40,56 88,68'],
+  ['c', '12,76 34,54 72,28 48,22 24,42 24,78 52,88 86,74'],
+  ['d', '12,74 44,32 22,48 22,78 46,88 68,54 72,10 68,82 88,76'],
+  ['e', '10,78 42,60 66,38 56,22 34,30 22,62 38,86 70,82 90,68'],
+  ['e', '14,76 58,46 60,24 38,24 22,56 36,84 72,82 88,68'],
+  ['f', '14,68 44,36 62,10 46,10 38,52 38,94 58,84 46,60 86,62'],
+  ['g', '12,68 58,30 34,24 18,46 28,68 62,48 64,26 58,84 40,96 22,86 84,60'],
+  ['h', '12,76 38,34 48,10 34,14 24,56 24,88 46,44 68,46 70,82 88,76'],
+  ['h', '12,82 32,40 44,12 28,14 28,84 44,50 66,50 68,84 88,76'],
+  ['i', '14,78 42,46 44,82 78,74|48,14 48,22'],
+  ['i', '14,78 44,38 46,84 84,74'],
+  ['k', '12,76 38,32 48,10 34,14 24,88 30,54 64,42 40,62 66,84 88,74'],
+  ['l', '12,80 42,44 60,12 46,12 30,54 32,84 62,86 88,72'],
+  ['l', '14,82 44,38 56,12 40,14 38,84 84,74'],
+  ['m', '10,74 22,38 22,86 38,38 48,86 64,38 74,84 90,74'],
+  ['n', '12,74 28,36 28,86 52,38 68,84 88,74'],
+  ['o', '14,72 44,30 22,42 22,76 48,86 70,64 62,32 88,52'],
+  ['p', '12,70 36,24 30,96 34,42 62,28 76,52 54,74 32,68 88,72'],
+  ['r', '14,78 36,36 44,24 68,36 62,78 88,74'],
+  ['r', '16,78 32,32 58,34 62,80 86,74'],
+  ['s', '14,78 48,24 68,44 70,76 42,88 22,78 88,72'],
+  ['t', '14,78 46,38 52,12 48,82 70,84 88,74|26,38 76,34'],
+  ['u', '12,74 30,36 30,82 54,84 70,36 72,82 88,74'],
+  ['v', '14,68 34,32 48,84 72,34 88,46'],
+  ['w', '10,68 24,32 36,84 52,42 66,84 80,34 92,46'],
+  ['y', '14,66 32,32 32,72 56,70 68,30 62,86 40,96 22,84 86,58'],
+  ['z', '16,36 66,34 32,66 64,74 44,96 22,86 86,66'],
+
   // Math & Punctuation
   ['+', '50,16 50,84|16,50 84,50'],
   ['-', '12,50 88,50'],
@@ -983,7 +1013,8 @@ function getTemplates(): GlyphTemplate[] {
       ];
       const fonts = [
         { font: '500 34px sans-serif', tilt: 0 },
-        { font: 'italic 500 34px serif', tilt: 0.08 },
+        { font: 'italic 500 34px serif', tilt: 0.1 },
+        { font: 'italic 500 34px Georgia, serif', tilt: 0.2 },
       ];
       for (const ch of chars) {
         for (const st of fonts) {
@@ -1087,19 +1118,21 @@ const XHEIGHT_ONLY = new Set([
 function scoreSampleAgainstTemplates(
   sample: GlyphSample,
   box: BBox | null,
-  line: LineMetrics
+  line: LineMetrics,
+  forbidSymbols = false
 ): CharCandidate[] {
   const templates = getTemplates();
   const bestPerChar = new Map<string, number>();
 
   const relH = box ? box.h / Math.max(16, line.lineCapH) : 0.7;
   const extendsBelow = box ? box.maxY > line.baselineY + line.lineCapH * 0.18 : false;
-  const startsNearCap = box ? box.minY < line.capTopY + line.lineCapH * 0.24 : false;
+  const startsNearCap = box ? box.minY < line.capTopY + line.lineCapH * 0.16 : false;
   const isCompactXHeight = box
-    ? relH < 0.74 && !startsNearCap && !extendsBelow
+    ? relH < 0.76 && !startsNearCap && !extendsBelow
     : false;
 
   for (const tpl of templates) {
+    if (forbidSymbols && (tpl.isSymbol || /^[0-9]$/.test(tpl.char))) continue;
     const ratioDiff = Math.abs(
       Math.log(Math.max(0.15, sample.aspect) / Math.max(0.15, tpl.sample.aspect))
     );
@@ -1137,9 +1170,9 @@ function scoreSampleAgainstTemplates(
       if (isCompactXHeight) {
         if (XHEIGHT_ONLY.has(tpl.char)) score += 0.045;
         else if (ASCENDERS_AND_CAPS.has(tpl.char)) score -= 0.055;
-      } else if (relH >= 0.78 && startsNearCap) {
+      } else if (relH >= 0.85 && startsNearCap) {
         if (ASCENDERS_AND_CAPS.has(tpl.char)) score += 0.035;
-        else if (XHEIGHT_ONLY.has(tpl.char)) score -= 0.045;
+        else if (XHEIGHT_ONLY.has(tpl.char)) score -= 0.04;
       }
       if (extendsBelow) {
         if (DESCENDERS.has(tpl.char)) score += 0.05;
@@ -1248,124 +1281,327 @@ function classifyCluster(
   };
 }
 
-// Attempt to split wide touching/cursive clusters ONLY when genuine valleys exist and beat single-glyph score
+// Estimate dominant horizontal slant (dx/dy) across strokes in a cluster and return deskewed polylines
+function estimateAndDeskewCluster(
+  strokes: Stroke[],
+  cy: number
+): { polys: Array<Array<{ x: number; y: number }>>; minX: number; minY: number; maxX: number; maxY: number } {
+  const slopes: number[] = [];
+  for (const s of strokes) {
+    const pts = s.points;
+    for (let i = 1; i < pts.length; i++) {
+      const dx = pts[i].x - pts[i - 1].x;
+      const dy = pts[i].y - pts[i - 1].y;
+      if (Math.abs(dy) >= 2.5 && Math.abs(dy) >= Math.abs(dx) * 0.8) {
+        // Screen Y increases downward: forward cursive top-right slant means moving down-left (dx/dy < 0)
+        // or moving up-right (dx > 0, dy < 0) => dx / dy is negative for forward slant
+        const ratio = -dx / dy;
+        if (ratio >= -0.25 && ratio <= 0.65) {
+          slopes.push(ratio);
+        }
+      }
+    }
+  }
+
+  let shear = 0;
+  if (slopes.length >= 4) {
+    slopes.sort((a, b) => a - b);
+    const med = slopes[Math.floor(slopes.length * 0.5)];
+    if (Math.abs(med) > 0.08) {
+      shear = Math.max(-0.18, Math.min(0.45, med * 0.85));
+    }
+  }
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+
+  const polys = strokes.map((s) =>
+    s.points.map((p) => {
+      const nx = p.x + shear * (p.y - cy);
+      if (nx < minX) minX = nx;
+      if (p.y < minY) minY = p.y;
+      if (nx > maxX) maxX = nx;
+      if (p.y > maxY) maxY = p.y;
+      return { x: nx, y: p.y };
+    })
+  );
+
+  return { polys, minX, minY, maxX, maxY };
+}
+
+function slicePolylinesByX(
+  polys: Array<Array<{ x: number; y: number }>>,
+  xMin: number,
+  xMax: number
+): { subPolys: Array<Array<{ x: number; y: number }>>; subBox: BBox } | null {
+  const subPolys: Array<Array<{ x: number; y: number }>> = [];
+  for (const pts of polys) {
+    let cur: Array<{ x: number; y: number }> = [];
+    for (const p of pts) {
+      if (p.x >= xMin - 1 && p.x <= xMax + 1) {
+        cur.push(p);
+      } else if (cur.length > 0) {
+        subPolys.push(cur);
+        cur = [];
+      }
+    }
+    if (cur.length > 0) subPolys.push(cur);
+  }
+  if (subPolys.length === 0) return null;
+
+  let sMinX = Infinity;
+  let sMinY = Infinity;
+  let sMaxX = -Infinity;
+  let sMaxY = -Infinity;
+  let ptCount = 0;
+  for (const poly of subPolys) {
+    for (const p of poly) {
+      ptCount++;
+      if (p.x < sMinX) sMinX = p.x;
+      if (p.y < sMinY) sMinY = p.y;
+      if (p.x > sMaxX) sMaxX = p.x;
+      if (p.y > sMaxY) sMaxY = p.y;
+    }
+  }
+  if (ptCount < 2 && sMaxX - sMinX < 2 && sMaxY - sMinY < 2) return null;
+
+  const subBox: BBox = {
+    minX: sMinX,
+    minY: sMinY,
+    maxX: sMaxX,
+    maxY: sMaxY,
+    w: Math.max(2, sMaxX - sMinX),
+    h: Math.max(2, sMaxY - sMinY),
+    cx: (sMinX + sMaxX) / 2,
+    cy: (sMinY + sMaxY) / 2,
+  };
+  return { subPolys, subBox };
+}
+
+// Estimate horizontal x-height body & split wide cursive clusters via slant-deskewed ligature valleys + DP
 function trySplitWideCluster(
   strokes: Stroke[],
   box: BBox,
   line: LineMetrics,
   wholeCands: CharCandidate[]
 ): CharCandidate[][] | null {
-  const aspect = box.w / box.h;
+  const roughH = Math.max(18, Math.min(line.lineCapH, box.h));
+  const aspectByLine = box.w / roughH;
+  const aspectByBox = box.w / box.h;
   const topChar = wholeCands[0]?.char || '?';
   const topScore = wholeCands[0]?.score || 0;
 
-  // Preserve naturally wide single letters (W, w, M, m) when they match well
+  // Preserve naturally wide single letters (W, w, M, m) when they match cleanly
   const naturallyWide = /^[WwMm]$/.test(topChar);
-  if (aspect < 1.38) return null;
-  if (naturallyWide && aspect < 2.15 && topScore >= 0.72) return null;
-  if (!naturallyWide && aspect < 1.68 && topScore >= 0.79) return null;
+  if (aspectByBox < 0.85 && aspectByLine < 0.92) return null;
+  if (aspectByBox < 1.18 && aspectByLine < 1.22 && topScore >= 0.74) return null;
+  if (naturallyWide && aspectByLine < 1.85 && topScore >= 0.72) return null;
+  if (!naturallyWide && aspectByLine < 1.45 && topScore >= 0.82) return null;
 
-  // Build column ink-occupancy density profile across cluster width in ~2px bins
-  const bins = Math.min(200, Math.max(24, Math.ceil(box.w / 2)));
-  const density = new Float32Array(bins);
-  const binMinY = new Float32Array(bins).fill(Infinity);
-  const binMaxY = new Float32Array(bins).fill(-Infinity);
-  const binW = box.w / bins;
+  const { polys, minX, minY, maxX, maxY } = estimateAndDeskewCluster(strokes, box.cy);
+  const dW = Math.max(4, maxX - minX);
+  const dH = Math.max(4, maxY - minY);
 
-  for (const s of strokes) {
-    for (const p of s.points) {
-      const idx = Math.max(0, Math.min(bins - 1, Math.floor((p.x - box.minX) / binW)));
-      density[idx] += 1;
-      if (p.y < binMinY[idx]) binMinY[idx] = p.y;
-      if (p.y > binMaxY[idx]) binMaxY[idx] = p.y;
+  // Build 2D occupancy grid (bins x vRows) to find x-height body band AND ligature valleys
+  const bins = Math.min(300, Math.max(28, Math.ceil(dW / 2)));
+  const vRows = 28;
+  const binW = dW / bins;
+  const occ = new Uint8Array(bins * vRows);
+
+  for (const pts of polys) {
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i];
+      const b = i + 1 < pts.length ? pts[i + 1] : a;
+      const dist = Math.hypot(b.x - a.x, b.y - a.y);
+      const steps = Math.max(1, Math.ceil(dist / 1.5));
+      for (let s = 0; s <= steps; s++) {
+        const t = s / steps;
+        const px = a.x + (b.x - a.x) * t;
+        const py = a.y + (b.y - a.y) * t;
+        const bx = Math.max(0, Math.min(bins - 1, Math.floor(((px - minX) / dW) * bins)));
+        const by = Math.max(0, Math.min(vRows - 1, Math.floor(((py - minY) / dH) * vRows)));
+        occ[by * bins + bx] = 1;
+      }
     }
   }
-  for (let b = 0; b < bins; b++) {
-    if (density[b] > 0) {
-      const spanRatio = Math.max(0.2, (binMaxY[b] - binMinY[b]) / Math.max(8, box.h));
-      density[b] = Math.min(density[b], 2.5) + spanRatio * 3.0;
+
+  // Compute the true x-height body span from rows active across >= 42% of horizontal bins
+  // (all letters pass through the x-height band, whereas multiple ascenders like h/l/l only hit ~25-35%)
+  let coreTopRow = vRows;
+  let coreBotRow = -1;
+  const rowThresh = Math.max(3, Math.floor(bins * 0.42));
+  for (let y = 0; y < vRows; y++) {
+    let rowHits = 0;
+    for (let x = 0; x < bins; x++) {
+      if (occ[y * bins + x]) rowHits++;
+    }
+    if (rowHits >= rowThresh) {
+      if (y < coreTopRow) coreTopRow = y;
+      if (y > coreBotRow) coreBotRow = y;
+    }
+  }
+  const coreSpanH =
+    coreBotRow > coreTopRow ? ((coreBotRow - coreTopRow + 1) / vRows) * dH : roughH * 0.6;
+  const xBodyH = Math.max(16, Math.min(roughH, Math.max(coreSpanH * 1.15, roughH * 0.44)));
+
+  // Score each column for how likely it is to be an inter-letter ligature cut (LOWER = better cut!)
+  const valleyCost = new Float32Array(bins);
+  for (let x = 0; x < bins; x++) {
+    let filledRows = 0;
+    let transitions = 0;
+    let inInk = false;
+    let colMinR = vRows;
+    let colMaxR = -1;
+    for (let y = 0; y < vRows; y++) {
+      const on = occ[y * bins + x] === 1;
+      if (on) {
+        filledRows++;
+        if (y < colMinR) colMinR = y;
+        if (y > colMaxR) colMaxR = y;
+      }
+      if (on && !inInk) transitions++;
+      inInk = on;
+    }
+    if (filledRows === 0) {
+      valleyCost[x] = 0; // Pure white-space gap inside cluster!
+    } else {
+      const spanFrac = (colMaxR - colMinR + 1) / vRows;
+      // Penalize loops (transitions >= 2) and tall vertical stems (spanFrac > 0.36)
+      const loopPenalty = Math.max(0, transitions - 1) * 4.5;
+      const stemPenalty = spanFrac > 0.36 ? (spanFrac - 0.36) * 9.0 : 0;
+      valleyCost[x] = 0.55 + filledRows * 0.22 + spanFrac * 2.2 + loopPenalty + stemPenalty;
     }
   }
 
-  const minCharSpan = Math.max(6, Math.round((box.h * 0.4) / binW));
+  const minCharBins = Math.max(4, Math.round((xBodyH * 0.45) / binW));
+  const maxCharBins = Math.max(minCharBins + 4, Math.round((xBodyH * 1.35) / binW));
+  const targetStepBins = Math.max(minCharBins + 2, Math.round((xBodyH * 0.92) / binW));
+
   const cuts: number[] = [0];
-  let i = minCharSpan;
+  let cursor = minCharBins;
 
-  while (i < bins - minCharSpan) {
-    // Search a local window around expected character width for a genuine ink valley
-    const winStart = Math.max(cuts[cuts.length - 1] + minCharSpan, i);
-    const winEnd = Math.min(bins - minCharSpan, winStart + Math.round((box.h * 0.75) / binW));
+  while (bins - cuts[cuts.length - 1] > maxCharBins && cursor < bins - minCharBins) {
+    const winStart = Math.max(cuts[cuts.length - 1] + minCharBins, cursor);
+    const winEnd = Math.min(bins - minCharBins, cuts[cuts.length - 1] + maxCharBins);
     if (winEnd <= winStart) break;
 
     let bestBin = -1;
-    let bestVal = Infinity;
+    let bestCost = Infinity;
     for (let b = winStart; b <= winEnd; b++) {
-      const val =
-        density[b] + 0.4 * (density[b - 1] || 0) + 0.4 * (density[b + 1] || 0);
-      if (val < bestVal) {
-        bestVal = val;
+      const smoothed =
+        valleyCost[b] +
+        0.35 * (valleyCost[b - 1] ?? valleyCost[b]) +
+        0.35 * (valleyCost[b + 1] ?? valleyCost[b]);
+      const distFromTarget =
+        Math.abs(b - (cuts[cuts.length - 1] + targetStepBins)) / Math.max(1, targetStepBins);
+      const cost = smoothed + distFromTarget * 0.05;
+      if (cost < bestCost) {
+        bestCost = cost;
         bestBin = b;
       }
     }
 
-    if (bestBin > 0 && bestVal <= 3.6) {
+    const remBins = bins - cuts[cuts.length - 1];
+    const acceptCut =
+      bestBin > 0 &&
+      (remBins > maxCharBins * 1.05 ? bestCost <= 7.2 || dW > xBodyH * 1.45 : bestCost <= 5.2);
+
+    if (acceptCut) {
       cuts.push(bestBin);
-      i = bestBin + minCharSpan;
+      cursor = bestBin + minCharBins;
     } else {
-      i = winStart + Math.max(3, Math.round(minCharSpan * 0.5));
+      cursor = winStart + Math.max(2, Math.round(minCharBins * 0.5));
     }
   }
   cuts.push(bins);
 
   if (cuts.length <= 2) return null;
 
-  // Partition strokes/points by vertical cut X coordinates
-  const splitResults: CharCandidate[][] = [];
-  for (let c = 0; c < cuts.length - 1; c++) {
-    const xMin = box.minX + cuts[c] * binW;
-    const xMax = box.minX + cuts[c + 1] * binW;
-    const subPolys: Array<Array<{ x: number; y: number }>> = [];
+  // Score single atomic slices AND adjacent 2-slice merges via 1D Dynamic Programming
+  // so wide cursive letters (m, w, u, n, a, o, d, h) aren't accidentally left split!
+  const k = cuts.length - 1;
+  const forbidNonLetters = dW > xBodyH * 1.4 || k >= 3;
+  const atomicCands: Array<{ cands: CharCandidate[]; aspect: number } | null> = [];
+  for (let idx = 0; idx < k; idx++) {
+    const xMin = minX + cuts[idx] * binW;
+    const xMax = minX + cuts[idx + 1] * binW;
+    const sliced = slicePolylinesByX(polys, xMin, xMax);
+    if (!sliced) {
+      atomicCands.push(null);
+    } else {
+      const sample = extractFeaturesFromPolylines(sliced.subPolys, sliced.subBox);
+      atomicCands.push({
+        cands: scoreSampleAgainstTemplates(sample, sliced.subBox, line, forbidNonLetters),
+        aspect: sliced.subBox.w / xBodyH,
+      });
+    }
+  }
 
-    for (const s of strokes) {
-      let cur: Array<{ x: number; y: number }> = [];
-      for (const p of s.points) {
-        if (p.x >= xMin - 1 && p.x <= xMax + 1) {
-          cur.push(p);
-        } else if (cur.length > 0) {
-          subPolys.push(cur);
-          cur = [];
+  const dpScore = new Float32Array(k + 1).fill(-Infinity);
+  const dpChoice: Array<{ take: 1 | 2; cands: CharCandidate[] } | null> = Array(k + 1).fill(null);
+  dpScore[0] = 0;
+
+  for (let i = 0; i < k; i++) {
+    if (!Number.isFinite(dpScore[i])) continue;
+
+    // Option 1: take single slice i
+    const a1 = atomicCands[i];
+    if (a1) {
+      const s1 = (a1.cands[0]?.score || 0) + (a1.aspect >= 0.35 && a1.aspect <= 1.45 ? 0.04 : -0.04);
+      if (dpScore[i] + s1 > dpScore[i + 1]) {
+        dpScore[i + 1] = dpScore[i] + s1;
+        dpChoice[i + 1] = { take: 1, cands: a1.cands };
+      }
+    } else if (dpScore[i] > dpScore[i + 1]) {
+      dpScore[i + 1] = dpScore[i];
+      dpChoice[i + 1] = { take: 1, cands: [] };
+    }
+
+    // Option 2: merge slices i and i+1 ONLY if at least one slice is a genuinely narrow fragment (< 0.48 xBodyH)
+    if (i + 1 < k) {
+      const xMin = minX + cuts[i] * binW;
+      const xMax = minX + cuts[i + 2] * binW;
+      const mergedW = xMax - xMin;
+      const aspL = atomicCands[i]?.aspect ?? 0;
+      const aspR = atomicCands[i + 1]?.aspect ?? 0;
+      const sLeft = atomicCands[i]?.cands[0]?.score || 0;
+      const sRight = atomicCands[i + 1]?.cands[0]?.score || 0;
+      const isNarrowFragment =
+        Math.min(aspL, aspR) < 0.48 || Math.min(sLeft, sRight) < 0.54;
+      if (isNarrowFragment && mergedW <= xBodyH * 1.65) {
+        const sliced2 = slicePolylinesByX(polys, xMin, xMax);
+        if (sliced2) {
+          const sample2 = extractFeaturesFromPolylines(sliced2.subPolys, sliced2.subBox);
+          const cands2 = scoreSampleAgainstTemplates(sample2, sliced2.subBox, line, forbidNonLetters);
+          const top2Char = cands2[0]?.char || '?';
+          const top2Score = cands2[0]?.score || 0;
+          const singleAvg = (sLeft + sRight) / 2;
+          const isWideGlyph = /^[mwMW]$/.test(top2Char);
+          if (
+            top2Score >= 0.74 &&
+            top2Score > Math.max(sLeft, sRight) + 0.04 &&
+            ((isWideGlyph && top2Score + 0.04 > singleAvg) ||
+              (/^[mwMWunoadh]$/.test(top2Char) && top2Score > singleAvg + 0.1))
+          ) {
+            const pairEquivalent = dpScore[i] + top2Score * 2 + 0.04;
+            if (pairEquivalent > dpScore[i + 2]) {
+              dpScore[i + 2] = pairEquivalent;
+              dpChoice[i + 2] = { take: 2, cands: cands2 };
+            }
+          }
         }
       }
-      if (cur.length > 0) subPolys.push(cur);
     }
+  }
 
-    if (subPolys.length === 0) continue;
-
-    let sMinX = Infinity;
-    let sMinY = Infinity;
-    let sMaxX = -Infinity;
-    let sMaxY = -Infinity;
-    for (const poly of subPolys) {
-      for (const p of poly) {
-        if (p.x < sMinX) sMinX = p.x;
-        if (p.y < sMinY) sMinY = p.y;
-        if (p.x > sMaxX) sMaxX = p.x;
-        if (p.y > sMaxY) sMaxY = p.y;
-      }
-    }
-    const subBox: BBox = {
-      minX: sMinX,
-      minY: sMinY,
-      maxX: sMaxX,
-      maxY: sMaxY,
-      w: Math.max(2, sMaxX - sMinX),
-      h: Math.max(2, sMaxY - sMinY),
-      cx: (sMinX + sMaxX) / 2,
-      cy: (sMinY + sMaxY) / 2,
-    };
-
-    const sample = extractFeaturesFromPolylines(subPolys, subBox);
-    splitResults.push(scoreSampleAgainstTemplates(sample, subBox, line));
+  const splitResults: CharCandidate[][] = [];
+  let back = k;
+  while (back > 0 && dpChoice[back]) {
+    const ch = dpChoice[back]!;
+    if (ch.cands.length > 0) splitResults.unshift(ch.cands);
+    back -= ch.take;
   }
 
   if (splitResults.length <= 1) return null;
@@ -1373,8 +1609,8 @@ function trySplitWideCluster(
   const avgSplitScore =
     splitResults.reduce((acc, cs) => acc + (cs[0]?.score || 0), 0) / splitResults.length;
 
-  // Accept split if pieces look confident or whole cluster was poor
-  if (avgSplitScore >= topScore - 0.03 || topScore < 0.68) {
+  // Always prefer multi-letter split for wide cursive words unless whole word is already a high-confidence single glyph
+  if (dW > xBodyH * 1.45 || avgSplitScore >= topScore - 0.1 || topScore < 0.78) {
     return splitResults;
   }
   return null;
@@ -1512,7 +1748,7 @@ function refineWordWithLexicon(
     return leadPunct + fixWordCasing(normalizedCore, firstCharTall, mostlyUpperRaw) + trailPunct;
   }
 
-  // Beam search over top distinct-letter candidates (width 24) to find highest-scoring lexicon match
+  // Beam search over top distinct-letter candidates (width 96) to find highest-scoring lexicon match
   if (coreCands.length >= 2 && coreCands.length <= 14) {
     interface BeamNode {
       str: string;
@@ -1521,7 +1757,7 @@ function refineWordWithLexicon(
     let beam: BeamNode[] = [{ str: '', score: 0 }];
 
     for (let i = 0; i < coreCands.length; i++) {
-      const opts = uniqueLowerOptions(coreCands[i], 4);
+      const opts = uniqueLowerOptions(coreCands[i], 6);
       const next: BeamNode[] = [];
       for (const b of beam) {
         for (const o of opts) {
@@ -1535,29 +1771,29 @@ function refineWordWithLexicon(
         }
       }
       next.sort((a, b) => b.score - a.score);
-      beam = next.slice(0, 24);
+      beam = next.slice(0, 96);
     }
 
     const rawBeamScore = beam.length > 0 ? beam[0].score : 0;
     for (const node of beam) {
-      if (lexicon.has(node.str) && node.score >= rawBeamScore - 0.22 * coreCands.length) {
+      if (lexicon.has(node.str) && node.score >= rawBeamScore - 0.28 * coreCands.length) {
         return leadPunct + fixWordCasing(node.str, firstCharTall, mostlyUpperRaw) + trailPunct;
       }
     }
   }
 
-  // Fuzzy lexicon match: check exact length FIRST, and only try length +/- 1 if a char had low OCR confidence
+  // Fuzzy lexicon match: check exact length FIRST, and allow dist 2 for cursive ambiguity when confidence is moderate
   if (/^[a-zA-Z]{3,}$/.test(lowerRaw)) {
     const minCharScore = coreCands.reduce(
       (min, cs) => Math.min(min, cs[0]?.score ?? 0),
       1
     );
-    const maxDist = lowerRaw.length >= 6 && minCharScore < 0.65 ? 2 : 1;
+    const maxDist = lowerRaw.length >= 4 && minCharScore < 0.76 ? 2 : 1;
     let bestWord: string | null = null;
     let bestDist = maxDist + 1;
     let bestOcrRankScore = -Infinity;
     const lenOrder =
-      minCharScore < 0.58
+      minCharScore < 0.72
         ? [lowerRaw.length, lowerRaw.length + 1, Math.max(2, lowerRaw.length - 1)]
         : [lowerRaw.length];
 
@@ -1591,7 +1827,7 @@ function refineWordWithLexicon(
       if (bestWord && bestDist === 1 && len === lowerRaw.length) break;
     }
 
-    if (bestWord && bestDist <= maxDist && (bestDist === 1 || minCharScore < 0.65)) {
+    if (bestWord && bestDist <= maxDist && (bestDist === 1 || minCharScore < 0.72)) {
       return leadPunct + fixWordCasing(bestWord, firstCharTall, mostlyUpperRaw) + trailPunct;
     }
   }
@@ -1725,28 +1961,37 @@ export async function recognizeStrokesOffline(strokes: Stroke[]): Promise<string
     const clusters: Array<{ strokes: Stroke[]; box: BBox }> = [];
 
     for (const it of line.items) {
-      const itIsDot = it.box.w < medianH * 0.42 && it.box.h < medianH * 0.42;
-      const itIsFlat = it.box.w > it.box.h * 1.18 && it.box.h < medianH * 0.52;
+      const itIsFlat =
+        it.box.w > it.box.h * 1.45 &&
+        it.box.w >= Math.max(7, medianH * 0.18) &&
+        it.box.h < medianH * 0.45;
+      const itIsDot = !itIsFlat && it.box.w < medianH * 0.42 && it.box.h < medianH * 0.42;
       let targetIdx = -1;
 
       for (let idx = clusters.length - 1; idx >= Math.max(0, clusters.length - 4); idx--) {
         const cl = clusters[idx];
-        const clIsDot = cl.box.w < medianH * 0.42 && cl.box.h < medianH * 0.42;
-        const clIsFlat = cl.box.w > cl.box.h * 1.18 && cl.box.h < medianH * 0.52;
+        const clIsFlat =
+          cl.box.w > cl.box.h * 1.45 &&
+          cl.box.w >= Math.max(7, medianH * 0.18) &&
+          cl.box.h < medianH * 0.45;
+        const clIsDot = !clIsFlat && cl.box.w < medianH * 0.42 && cl.box.h < medianH * 0.42;
         const merged = mergeBox(cl.box, it.box);
 
-        // Rule A: Diacritic dot above/below a stem (i, j, !, ?, :)
+        // Rule A: Diacritic dot above/below a stem (i, j, !, ?, :) or anywhere above a wide cursive word
         if (itIsDot || clIsDot) {
           const dot = itIsDot ? it.box : cl.box;
           const host = itIsDot ? cl.box : it.box;
-          const xClose =
-            Math.abs(dot.cx - host.cx) <= Math.max(medianH * 0.36, host.w * 0.65);
-          const isVertStacked = dot.cy < host.minY + host.h * 0.25 || dot.minY > host.maxY - 2;
+          const isWideHost = host.w > medianH * 1.1;
+          const xClose = isWideHost
+            ? dot.cx >= host.minX - 6 && dot.cx <= host.maxX + 6
+            : Math.abs(dot.cx - host.cx) <= Math.max(medianH * 0.36, host.w * 0.65);
+          const isVertStacked = isWideHost
+            ? dot.cy >= host.minY - medianH * 0.55 && dot.cy <= host.minY + host.h * 0.58
+            : dot.cy < host.minY + host.h * 0.32 || dot.minY > host.maxY - 2;
           const vertGap =
             dot.cy < host.cy
               ? host.minY - dot.maxY
               : dot.minY - host.maxY;
-          // Exclude baseline punctuation '.' / ',' sitting to the right of a host letter
           const isBaselinePunctAfterLetter =
             !clIsDot &&
             itIsDot &&
@@ -1765,7 +2010,19 @@ export async function recognizeStrokesOffline(strokes: Stroke[]): Promise<string
           continue;
         }
 
-        // Skip merging if merged width would become absurdly wide unless already very close
+        // Rule B2: Cursive 't' / 'f' crossbar overlapping a wide cursive word cluster
+        if (itIsFlat && !clIsFlat && cl.box.w > medianH * 0.95 && it.box.w < medianH * 1.55) {
+          const cxInside = it.box.cx >= cl.box.minX - 10 && it.box.cx <= cl.box.maxX + 10;
+          const inUpperHalf =
+            it.box.cy >= cl.box.minY - medianH * 0.25 &&
+            it.box.cy <= cl.box.maxY - cl.box.h * 0.16;
+          if (cxInside && inUpperHalf) {
+            targetIdx = idx;
+            break;
+          }
+        }
+
+        // Skip merging unrelated wide blocks
         if (merged.w > medianH * 1.65) continue;
 
         // Rule B: Double horizontal ('=')
@@ -1820,10 +2077,17 @@ export async function recognizeStrokesOffline(strokes: Stroke[]): Promise<string
 
     clusters.sort((a, b) => a.box.minX - b.box.minX);
 
-    // Estimate line cap-height & baseline from non-tiny clusters
+    // Estimate line cap-height & baseline from point distribution (resilient to descender tails in cursive)
     const mainClusters = clusters.filter(
       (c) => c.box.h >= medianH * 0.35 || c.box.w >= medianH * 0.45
     );
+    const allYs: number[] = [];
+    for (const c of mainClusters.length > 0 ? mainClusters : clusters) {
+      for (const s of c.strokes) {
+        for (const p of s.points) allYs.push(p.y);
+      }
+    }
+    allYs.sort((a, b) => a - b);
     const tops = (mainClusters.length > 0 ? mainClusters : clusters)
       .map((c) => c.box.minY)
       .sort((a, b) => a - b);
@@ -1831,8 +2095,10 @@ export async function recognizeStrokesOffline(strokes: Stroke[]): Promise<string
       .map((c) => c.box.maxY)
       .sort((a, b) => a - b);
     const capTopY = tops[Math.floor(tops.length * 0.2)] ?? line.minY;
-    const baselineY = bottoms[Math.floor(bottoms.length * 0.72)] ?? line.maxY;
-    const lineCapH = Math.max(medianH, baselineY - capTopY);
+    const rawBaselineY = bottoms[Math.floor(bottoms.length * 0.72)] ?? line.maxY;
+    const q86Y = allYs.length > 0 ? allYs[Math.floor(allYs.length * 0.86)] : rawBaselineY;
+    const baselineY = mainClusters.length <= 2 ? Math.min(rawBaselineY, q86Y + 4) : rawBaselineY;
+    const lineCapH = Math.max(medianH * 0.85, baselineY - capTopY);
 
     const lineMetrics: LineMetrics = { medianH, capTopY, baselineY, lineCapH };
 

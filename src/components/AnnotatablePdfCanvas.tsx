@@ -8,30 +8,41 @@ import {
   Minus,
   MousePointer,
   PenTool,
+  Plus,
   Redo2,
-  Trash2,
+  StickyNote as StickyIcon,
   Undo2,
 } from 'lucide-react';
-import type { InkTool, Stroke, StrokePoint } from '../types';
+import type { InkTool, StickyNote, StickyNoteColor, Stroke, StrokePoint } from '../types';
 import { uid } from '../db/studyDb';
 import { downloadFileOffline } from '../utils/nativeBridge';
+import {
+  createStickyNote,
+  drawStickyNotesToExportCanvas,
+  STICKY_COLORS,
+  TextbookStickyOverlay,
+} from './TextbookStickyOverlay';
 
-export type PdfOverlayTool = 'read' | InkTool;
+export type PdfOverlayTool = 'read' | InkTool | 'sticky';
 
 interface AnnotatablePdfCanvasProps {
   pdfDoc: PDFDocumentProxy;
   pageNum: number;
   scale: number;
   strokes: Stroke[];
+  stickyNotes?: StickyNote[];
   fingerDraw: boolean;
   onToggleFingerDraw?: () => void;
   onChangeScale?: (nextScale: number) => void;
   onChangeStrokes: (next: Stroke[]) => void;
+  onChangeStickyNotes?: (next: StickyNote[]) => void;
   onToast: (msg: string) => void;
   hideToolbar?: boolean;
   externalTool?: PdfOverlayTool;
   externalColor?: string;
   externalWidth?: number;
+  externalStickyColor?: StickyNoteColor;
+  focusStickyId?: string | null;
   onInteract?: () => void;
 }
 
@@ -132,15 +143,19 @@ export const AnnotatablePdfCanvas: React.FC<AnnotatablePdfCanvasProps> = ({
   pageNum,
   scale,
   strokes,
+  stickyNotes = [],
   fingerDraw,
   onToggleFingerDraw,
   onChangeScale,
   onChangeStrokes,
+  onChangeStickyNotes,
   onToast,
   hideToolbar = false,
   externalTool,
   externalColor,
   externalWidth,
+  externalStickyColor,
+  focusStickyId,
   onInteract,
 }) => {
   const pdfCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -149,6 +164,8 @@ export const AnnotatablePdfCanvas: React.FC<AnnotatablePdfCanvasProps> = ({
   const [localTool, setLocalTool] = useState<PdfOverlayTool>('highlighter');
   const [hiColor, setHiColor] = useState<string>(HIGHLIGHT_COLORS[0]);
   const [penColor, setPenColor] = useState<string>(PEN_COLORS[2]);
+  const [stickyColor, setStickyColor] = useState<StickyNoteColor>('amber');
+  const [quickFocusStickyId, setQuickFocusStickyId] = useState<string | null>(null);
   const [localWidth, setLocalWidth] = useState<number>(3.5);
   const [straightMode, setStraightMode] = useState<boolean>(false);
   const [redoStack, setRedoStack] = useState<Stroke[]>([]);
@@ -156,6 +173,7 @@ export const AnnotatablePdfCanvas: React.FC<AnnotatablePdfCanvasProps> = ({
   const [dims, setDims] = useState<{ w: number; h: number }>({ w: 600, h: 800 });
 
   const tool = externalTool ?? localTool;
+  const activeStickyColor = externalStickyColor ?? stickyColor;
 
   const activeStrokeRef = useRef<Stroke | null>(null);
   const activePointerIdRef = useRef<number | null>(null);
@@ -260,7 +278,7 @@ export const AnnotatablePdfCanvas: React.FC<AnnotatablePdfCanvasProps> = ({
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (pinchRef.current) return;
-    if (tool === 'read') return;
+    if (tool === 'read' || tool === 'sticky') return;
 
     // Palm rejection: when fingerDraw is false, touch pans/scrolls/pinches the PDF while stylus marks
     if (e.pointerType === 'touch' && !fingerDraw) {
@@ -402,6 +420,20 @@ export const AnnotatablePdfCanvas: React.FC<AnnotatablePdfCanvasProps> = ({
     onChangeStrokes([...strokes, next]);
   };
 
+  const handleQuickAddSticky = () => {
+    if (!onChangeStickyNotes) return;
+    const count = stickyNotes.length;
+    const note = createStickyNote(
+      660 - (count % 3) * 65,
+      110 + (count % 4) * 85,
+      activeStickyColor,
+      ''
+    );
+    setQuickFocusStickyId(note.id);
+    onChangeStickyNotes([...stickyNotes, note]);
+    onToast('Pasted small sticky note — type or paste text');
+  };
+
   const handleExportAnnotatedPage = async () => {
     const pdfCanvas = pdfCanvasRef.current;
     const inkCanvas = inkCanvasRef.current;
@@ -417,6 +449,9 @@ export const AnnotatablePdfCanvas: React.FC<AnnotatablePdfCanvasProps> = ({
     ctx.fillRect(0, 0, merged.width, merged.height);
     ctx.drawImage(pdfCanvas, 0, 0);
     ctx.drawImage(inkCanvas, 0, 0);
+    if (stickyNotes.length > 0) {
+      drawStickyNotesToExportCanvas(ctx, stickyNotes, merged.width, merged.height);
+    }
 
     await downloadFileOffline(
       `textbook-page-${pageNum}-annotated.png`,
@@ -476,6 +511,48 @@ export const AnnotatablePdfCanvas: React.FC<AnnotatablePdfCanvasProps> = ({
               <MousePointer className="h-3.5 w-3.5" />
               Scroll
             </button>
+            {onChangeStickyNotes && (
+              <button
+                type="button"
+                onClick={() => setLocalTool('sticky')}
+                className={`flex min-h-[40px] items-center gap-1 rounded-lg px-2.5 text-xs font-medium whitespace-nowrap shrink-0 ${
+                  tool === 'sticky' ? 'slate-btn-or' : 'slate-btn'
+                }`}
+                title="Tap anywhere on the page to paste a small sticky note"
+              >
+                <StickyIcon className="h-3.5 w-3.5" />
+                Sticky
+              </button>
+            )}
+
+            {tool === 'sticky' && onChangeStickyNotes && (
+              <>
+                <div className="mx-0.5 h-6 w-px bg-[var(--line)]" />
+                <div className="flex items-center gap-1">
+                  {STICKY_COLORS.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      aria-label={`Sticky ${c.label}`}
+                      onClick={() => setStickyColor(c.id)}
+                      className={`h-7 w-7 rounded-full border-2 ${
+                        stickyColor === c.id ? 'scale-110 border-[var(--ink)]' : 'border-white shadow-xs'
+                      }`}
+                      style={{ backgroundColor: c.swatch }}
+                    />
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={handleQuickAddSticky}
+                  className="slate-btn-inv flex min-h-[38px] items-center gap-1 rounded-lg px-2.5 text-xs font-medium whitespace-nowrap shrink-0"
+                  title="Drop a small sticky note onto this page now"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Paste Note
+                </button>
+              </>
+            )}
 
             {(tool === 'highlighter' || tool === 'pen') && (
               <>
@@ -508,27 +585,40 @@ export const AnnotatablePdfCanvas: React.FC<AnnotatablePdfCanvasProps> = ({
               </>
             )}
 
-            <div className="flex items-center gap-1">
-              {[
-                { label: 'Thin', val: 2.5 },
-                { label: 'Med', val: 3.5 },
-                { label: 'Bold', val: 6.5 },
-              ].map((sz) => (
-                <button
-                  key={sz.label}
-                  type="button"
-                  onClick={() => setLocalWidth(sz.val)}
-                  className={`min-h-[38px] rounded-lg px-2 text-xs font-medium ${
-                    localWidth === sz.val ? 'slate-btn-or' : 'slate-btn'
-                  }`}
-                >
-                  {sz.label}
-                </button>
-              ))}
-            </div>
+            {(tool === 'highlighter' || tool === 'pen' || tool === 'eraser') && (
+              <div className="flex items-center gap-1">
+                {[
+                  { label: 'Thin', val: 2.5 },
+                  { label: 'Med', val: 3.5 },
+                  { label: 'Bold', val: 6.5 },
+                ].map((sz) => (
+                  <button
+                    key={sz.label}
+                    type="button"
+                    onClick={() => setLocalWidth(sz.val)}
+                    className={`min-h-[38px] rounded-lg px-2 text-xs font-medium ${
+                      localWidth === sz.val ? 'slate-btn-or' : 'slate-btn'
+                    }`}
+                  >
+                    {sz.label}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
+            {onChangeStickyNotes && tool !== 'sticky' && (
+              <button
+                type="button"
+                onClick={handleQuickAddSticky}
+                className="slate-btn flex min-h-[40px] items-center gap-1 rounded-lg px-2.5 text-xs font-medium whitespace-nowrap shrink-0"
+                title="Paste a small sticky note on this page"
+              >
+                <StickyIcon className="h-3.5 w-3.5 text-[var(--or)]" />
+                + Sticky
+              </button>
+            )}
             {onToggleFingerDraw && (
               <button
                 type="button"
@@ -564,29 +654,22 @@ export const AnnotatablePdfCanvas: React.FC<AnnotatablePdfCanvasProps> = ({
               type="button"
               onClick={handleExportAnnotatedPage}
               aria-label="Export annotated page as PNG"
-              title="Download page with annotations as PNG"
+              title="Download page with highlights, ink & sticky notes as PNG"
               className="slate-btn flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg"
             >
               <Download className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              disabled={strokes.length === 0}
-              onClick={() => {
-                setRedoStack([]);
-                onChangeStrokes([]);
-                onToast('Cleared annotations on this page');
-              }}
-              aria-label="Clear PDF page annotations"
-              className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg bg-[var(--danger-bg)] text-[var(--danger)] disabled:opacity-40"
-            >
-              <Trash2 className="h-4 w-4" />
             </button>
           </div>
         </div>
       )}
 
-      {/* Scrollable & Finger Pinch-Zoomable PDF + Synchronized Transparent Annotation Canvas */}
+      {!hideToolbar && tool === 'sticky' && (
+        <div className="rounded-xl border border-[var(--line)] bg-[var(--card2)] px-3 py-1.5 text-xs text-[var(--mute)]">
+          Tap anywhere on the page to paste a small sticky note, or drag an existing sticky note by its top strip to reposition it.
+        </div>
+      )}
+
+      {/* Scrollable & Finger Pinch-Zoomable PDF + Synchronized Transparent Annotation Canvas + Sticky Notes */}
       <div
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
@@ -611,11 +694,22 @@ export const AnnotatablePdfCanvas: React.FC<AnnotatablePdfCanvasProps> = ({
             onPointerUp={finishStroke}
             onPointerCancel={finishStroke}
             style={{
-              touchAction: tool === 'read' || !fingerDraw ? 'pan-x pan-y' : 'none',
-              pointerEvents: tool === 'read' ? 'none' : 'auto',
+              touchAction: tool === 'read' || tool === 'sticky' || !fingerDraw ? 'pan-x pan-y' : 'none',
+              pointerEvents: tool === 'read' || tool === 'sticky' ? 'none' : 'auto',
             }}
             className="absolute inset-0 h-full w-full cursor-crosshair rounded"
           />
+          {onChangeStickyNotes && (
+            <TextbookStickyOverlay
+              notes={stickyNotes}
+              pageWidth={dims.w}
+              pageHeight={dims.h}
+              placementActive={tool === 'sticky'}
+              defaultColor={activeStickyColor}
+              focusNoteId={focusStickyId || quickFocusStickyId}
+              onChangeNotes={onChangeStickyNotes}
+            />
+          )}
         </div>
       </div>
     </div>
