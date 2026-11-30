@@ -86,11 +86,11 @@ define(['./workbox-7e5eb42b'], (function (workbox) { 'use strict';
     "url": "pwa-192x192.png",
     "revision": "a7cf9f6582236c4011fec5528ec497b1"
   }, {
-    "url": "pdf.worker.min.mjs",
-    "revision": "8841af8d647d71fecca8f783e1e35f8b"
+    "url": "pdf.worker.min.js",
+    "revision": "e583321c31210719d60c883f3500b2fa"
   }, {
     "url": "index.html",
-    "revision": "c72313e14a105704ddfcabe494c1d597"
+    "revision": "b9ba296a153d0a57a85f56dbdca0a396"
   }, {
     "url": "icon.svg",
     "revision": "33363f20071b95f1ae06cb5ad8ed520c"
@@ -101,10 +101,10 @@ define(['./workbox-7e5eb42b'], (function (workbox) { 'use strict';
     "url": "assets/workbox-window.prod.es5-zd_v-k4h.js",
     "revision": null
   }, {
-    "url": "assets/index-DKQgol4-.js",
+    "url": "assets/index-JomzltBM.css",
     "revision": null
   }, {
-    "url": "assets/index-Cb-Qi2DR.css",
+    "url": "assets/index-Dk29TPaZ.js",
     "revision": null
   }, {
     "url": "assets/aistudio/ui_9b0e85d4.js",
@@ -140,8 +140,8 @@ define(['./workbox-7e5eb42b'], (function (workbox) { 'use strict';
     "url": "icon.svg",
     "revision": "33363f20071b95f1ae06cb5ad8ed520c"
   }, {
-    "url": "pdf.worker.min.mjs",
-    "revision": "8841af8d647d71fecca8f783e1e35f8b"
+    "url": "pdf.worker.min.js",
+    "revision": "e583321c31210719d60c883f3500b2fa"
   }, {
     "url": "pwa-192x192.png",
     "revision": "a7cf9f6582236c4011fec5528ec497b1"

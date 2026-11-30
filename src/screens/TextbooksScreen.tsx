@@ -3,6 +3,8 @@ import {
   extractPdfTextPages,
   isPdfFile,
   loadPdfDocument,
+  readFileAsBytes,
+  readFileAsText,
   toPdfBytes,
   type PDFDocumentProxy,
 } from '../pdf/pdfjs';
@@ -49,6 +51,8 @@ export const TextbooksScreen: React.FC<TextbooksScreenProps> = ({
   activeBookRef.current = activeBook;
   const [textContent, setTextContent] = useState<string>('');
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
+  const [pdfLoading, setPdfLoading] = useState(false);
+  const [pdfError, setPdfError] = useState<string | null>(null);
   const [pageNum, setPageNum] = useState<number>(1);
   const [scale, setScale] = useState<number>(1.3);
   const [importing, setImporting] = useState(false);
@@ -58,6 +62,7 @@ export const TextbooksScreen: React.FC<TextbooksScreenProps> = ({
   const [editingBookmarkLabel, setEditingBookmarkLabel] = useState<number | null>(null);
   const [bookmarkLabelDraft, setBookmarkLabelDraft] = useState('');
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const openSeqRef = useRef(0);
 
   const loadBooks = async () => {
     const all = await dbAll<BookItem>('books');
@@ -79,31 +84,39 @@ export const TextbooksScreen: React.FC<TextbooksScreenProps> = ({
   }, [initialBookId, initialPage]);
 
   const openBook = async (book: BookItem, jumpToPage?: number) => {
+    const seq = ++openSeqRef.current;
     setPdfDoc(null);
+    setPdfError(null);
     setTextContent('');
     setActiveBook(book);
-    const blobRec = await dbGet<BlobRecord>('blobs', book.id);
-    if (!blobRec) {
-      onToast('Book file data missing');
-      return;
-    }
 
     if (book.format === 'pdf') {
-      const bytes = toPdfBytes(blobRec.data);
-      if (!bytes || bytes.byteLength === 0) {
-        onToast('PDF data missing or corrupted');
-        return;
-      }
+      setPdfLoading(true);
       try {
+        const blobRec = await dbGet<BlobRecord>('blobs', book.id);
+        if (seq !== openSeqRef.current) return;
+        const bytes = toPdfBytes(blobRec?.data);
+        if (!bytes || bytes.byteLength === 0) {
+          throw new Error('Stored PDF data is missing or empty.');
+        }
         const doc = await loadPdfDocument(bytes);
+        if (seq !== openSeqRef.current) return;
         setPdfDoc(doc);
         const target = jumpToPage || book.lastPage || 1;
         setPageNum(Math.min(Math.max(1, target), doc.numPages));
       } catch (err) {
-        onToast('Could not open PDF: ' + (err instanceof Error ? err.message : 'Unknown error'));
+        if (seq !== openSeqRef.current) return;
+        const msg = err instanceof Error ? err.message : 'Unknown error';
+        setPdfError(msg);
+        onToast('Could not open PDF: ' + msg);
+      } finally {
+        if (seq === openSeqRef.current) setPdfLoading(false);
       }
     } else {
-      setTextContent(typeof blobRec.data === 'string' ? blobRec.data : book.extractedText || '');
+      setPdfLoading(false);
+      const blobRec = await dbGet<BlobRecord>('blobs', book.id);
+      if (seq !== openSeqRef.current) return;
+      setTextContent(typeof blobRec?.data === 'string' ? blobRec.data : book.extractedText || '');
       setPageNum(1);
     }
   };
@@ -149,8 +162,8 @@ export const TextbooksScreen: React.FC<TextbooksScreenProps> = ({
       const guessedSubject = guessSubjectIdFromTitle(title, settings.subjects);
 
       if (isPdf) {
-        const buffer = await file.arrayBuffer();
-        const bytes = new Uint8Array(buffer);
+        const bytes = await readFileAsBytes(file);
+        const storedBuffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
         const doc = await loadPdfDocument(bytes);
         // Extract text per page (up to 250 pages) so Novi AI can answer & cite exact page numbers
         const pageTexts = await extractPdfTextPages(doc, 250);
@@ -169,11 +182,11 @@ export const TextbooksScreen: React.FC<TextbooksScreenProps> = ({
           bookmarks: [],
         };
         await dbPut('books', book);
-        await dbPut('blobs', { id, data: buffer, mimeType: 'application/pdf' } as BlobRecord);
+        await dbPut('blobs', { id, data: storedBuffer, mimeType: 'application/pdf' } as BlobRecord);
         setBooks((prev) => [book, ...prev]);
         onToast(`Imported PDF (${doc.numPages} pages indexed for Novi AI)`);
       } else {
-        const text = await file.text();
+        const text = await readFileAsText(file);
         const book: BookItem = {
           id,
           kind: 'textbook',
@@ -182,7 +195,7 @@ export const TextbooksScreen: React.FC<TextbooksScreenProps> = ({
           format: 'txt',
           totalPages: 1,
           lastPage: 1,
-          size: file.size,
+          size: file.size || text.length,
           addedAt: Date.now(),
           pageTexts: [text],
           extractedText: text.slice(0, 300000),
@@ -267,8 +280,11 @@ export const TextbooksScreen: React.FC<TextbooksScreenProps> = ({
             <button
               type="button"
               onClick={() => {
+                openSeqRef.current++;
                 setActiveBook(null);
                 setPdfDoc(null);
+                setPdfError(null);
+                setPdfLoading(false);
                 setShowBookmarks(false);
               }}
               className="slate-btn flex min-h-[44px] items-center gap-1 rounded-xl px-3.5 text-sm font-medium whitespace-nowrap shrink-0"
@@ -497,20 +513,41 @@ export const TextbooksScreen: React.FC<TextbooksScreenProps> = ({
           </div>
         )}
 
-        {pdfDoc ? (
-          <div className="slate-card p-3">
-            <AnnotatablePdfCanvas
-              pdfDoc={pdfDoc}
-              pageNum={pageNum}
-              scale={scale}
-              strokes={activeBook.annotations?.[pageNum] || []}
-              fingerDraw={!!settings.fingerDraw}
-              onToggleFingerDraw={onToggleFingerDraw}
-              onChangeScale={setScale}
-              onChangeStrokes={handleSaveAnnotations}
-              onToast={onToast}
-            />
-          </div>
+        {activeBook.format === 'pdf' ? (
+          pdfLoading ? (
+            <div className="slate-card flex min-h-[320px] flex-col items-center justify-center gap-3 p-10 text-center">
+              <div className="h-1.5 w-28 overflow-hidden rounded-full bg-[var(--line)]">
+                <div className="h-full w-1/2 animate-[slate-splash_1.1s_ease-in-out_infinite] rounded-full bg-[var(--or)]" />
+              </div>
+              <p className="text-sm font-medium text-[var(--mute)]">Opening PDF textbook...</p>
+            </div>
+          ) : pdfError ? (
+            <div className="slate-card flex flex-col items-center justify-center gap-3 p-10 text-center">
+              <p className="text-base font-semibold text-[var(--ink)]">Unable to display this PDF</p>
+              <p className="text-xs text-[var(--mute)]">{pdfError}</p>
+              <button
+                type="button"
+                onClick={() => openBook(activeBook, pageNum)}
+                className="slate-btn-or min-h-[42px] rounded-xl px-4 text-sm font-medium"
+              >
+                Retry
+              </button>
+            </div>
+          ) : pdfDoc ? (
+            <div className="slate-card p-3">
+              <AnnotatablePdfCanvas
+                pdfDoc={pdfDoc}
+                pageNum={pageNum}
+                scale={scale}
+                strokes={activeBook.annotations?.[pageNum] || []}
+                fingerDraw={!!settings.fingerDraw}
+                onToggleFingerDraw={onToggleFingerDraw}
+                onChangeScale={setScale}
+                onChangeStrokes={handleSaveAnnotations}
+                onToast={onToast}
+              />
+            </div>
+          ) : null
         ) : (
           <div className="slate-card p-6">
             <pre className="whitespace-pre-wrap font-sans text-base leading-relaxed text-[var(--ink)]">
@@ -537,7 +574,7 @@ export const TextbooksScreen: React.FC<TextbooksScreenProps> = ({
           <input
             ref={fileRef}
             type="file"
-            accept=".pdf,.txt,.md,application/pdf,text/plain"
+            accept="application/pdf,.pdf,text/plain,.txt,.md,*/*"
             onChange={handleImportFile}
             className="hidden"
           />

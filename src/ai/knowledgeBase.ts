@@ -333,4 +333,172 @@ export const KNOWLEDGE_BASE: KnowledgeEntry[] = [
     summary:
       'क्रिया के जिस रूप से कार्य के होने के समय का बोध हो, उसे काल कहते हैं। इसके तीन भेद हैं: (1) वर्तमान काल (चल रहा समय — "वह पढ़ता है"), (2) भूतकाल (बीता समय — "उसने पढ़ा"), (3) भविष्यत् काल (आने वाला समय — "वह पढ़ेगा")।',
   },
+  {
+    id: 'hin-alankar',
+    subjectId: 'hin',
+    topic: 'अलंकार (Alankar — Poetic Ornaments)',
+    keywords: ['alankar', 'anupraas', 'yamak', 'upma', 'rupak', 'अलंकार', 'अनुप्रास', 'उपमा'],
+    summary:
+      'काव्य की शोभा बढ़ाने वाले तत्वों को अलंकार कहते हैं। शब्दालंकार: अनुप्रास (एक वर्ण की आवृत्ति), यमक (एक शब्द के अलग अर्थ), श्लेष। अर्थालंकार: उपमा (तुलना "सा/सी/समान"), रूपक (अभेद आरोप), उत्प्रेक्षा ("मानो/जनु")।',
+  },
+
+  // MORE PHYSICS
+  {
+    id: 'phy-heat',
+    subjectId: 'phy',
+    topic: 'Heat, Specific Heat Capacity & Thermodynamics',
+    keywords: ['heat', 'temperature', 'specific heat', 'thermodynamics', 'entropy', 'calorimetry', 'latent heat', 'q=mc'],
+    summary:
+      'Heat (Q) is thermal energy transferred due to temperature difference. Specific heat capacity (c) raises 1 kg of a substance by 1 K. First Law of Thermodynamics: ΔU = Q − W (conservation of energy).',
+    formula: 'Q = m · c · ΔT   |   Latent Heat: Q = m · L   |   ΔU = Q − W',
+    example: 'Heating 2 kg of water (c = 4184 J/kg·K) by 10 K needs Q = 2 × 4184 × 10 = 83,680 J.',
+  },
+  {
+    id: 'phy-magnetism',
+    subjectId: 'phy',
+    topic: 'Magnetism & Electromagnetic Induction (Faraday Law)',
+    keywords: ['magnet', 'magnetic field', 'electromagnet', 'faraday', 'lenz', 'induction', 'solenoid', 'fleming'],
+    summary:
+      'Moving electric charges create magnetic fields. Faraday’s Law states that a changing magnetic flux induces an electromotive force (EMF). Lenz’s Law states the induced current opposes the change producing it.',
+    formula: 'ε = −dΦ_B / dt   |   Force on wire: F = B·I·L·sinθ',
+    example: 'Electrical generators convert mechanical rotation into alternating current via electromagnetic induction.',
+  },
+  {
+    id: 'phy-pressure-buoyancy',
+    subjectId: 'phy',
+    topic: 'Pressure, Density & Archimedes Principle',
+    keywords: ['pressure', 'density', 'buoyancy', 'archimedes', 'pascal', 'fluid', 'upthrust', 'floating'],
+    summary:
+      'Pressure is normal force per unit area (SI unit: Pascal, Pa = N/m²). Archimedes’ Principle: a body immersed in fluid experiences an upward buoyant force equal to the weight of fluid displaced.',
+    formula: 'P = F / A   |   Fluid Pressure: P = ρgh   |   Density: ρ = m / V',
+    example: 'Steel ships float because their hollow shape displaces a weight of water greater than or equal to the ship’s weight.',
+  },
+
+  // MORE CHEMISTRY
+  {
+    id: 'che-reactions',
+    subjectId: 'che',
+    topic: 'Types of Chemical Reactions & Balancing Equations',
+    keywords: ['reaction', 'combination', 'decomposition', 'displacement', 'double displacement', 'precipitation', 'balance'],
+    summary:
+      'Five major types: (1) Combination (A + B → AB), (2) Decomposition (AB → A + B), (3) Single Displacement (A + BC → AC + B), (4) Double Displacement (AB + CD → AD + CB), and (5) Combustion (Fuel + O₂ → CO₂ + H₂O). Balancing obeys Law of Conservation of Mass.',
+    example: '2H₂ + O₂ → 2H₂O (combination); Zn + CuSO₄ → ZnSO₄ + Cu (displacement).',
+  },
+  {
+    id: 'che-organic',
+    subjectId: 'che',
+    topic: 'Hydrocarbons & Organic Functional Groups',
+    keywords: ['organic', 'alkane', 'alkene', 'alkyne', 'hydrocarbon', 'alcohol', 'carboxylic', 'iupac', 'isomer'],
+    summary:
+      'Hydrocarbons contain C and H: Alkanes have single bonds (CₙH₂ₙ₊₂), Alkenes have a double bond (CₙH₂ₙ), Alkynes have a triple bond (CₙH₂ₙ₋₂). Functional groups determine chemical reactivity (-OH Alcohol, -CHO Aldehyde, -COOH Carboxylic acid).',
+    formula: 'Alkane: CₙH₂ₙ₊₂   |   Alkene: CₙH₂ₙ   |   Alkyne: CₙH₂ₙ₋₂',
+    example: 'Methane (CH₄), Ethene (C₂H₄), Ethyne (C₂H₂), Ethanol (C₂H₅OH).',
+  },
+
+  // MORE BIOLOGY
+  {
+    id: 'bio-nervous',
+    subjectId: 'bio',
+    topic: 'Human Nervous System, Neuron & Reflex Arc',
+    keywords: ['neuron', 'nerve', 'brain', 'synapse', 'reflex', 'axon', 'dendrite', 'spinal cord'],
+    summary:
+      'Neurons transmit electrical impulses: Dendrites receive signals, Cell body processes them, Axon conducts them away, and Synapses release chemical neurotransmitters across gaps. Reflex arcs bypass conscious brain processing via the spinal cord for fast protection.',
+    example: 'Pulling your hand back from a hot pan occurs via a spinal reflex arc in milliseconds.',
+  },
+  {
+    id: 'bio-ecology',
+    subjectId: 'bio',
+    topic: 'Ecosystems, Food Chains & 10% Energy Law',
+    keywords: ['ecosystem', 'food chain', 'food web', 'trophic', 'producer', 'consumer', 'decomposer', 'ecology'],
+    summary:
+      'Producers (autotrophs) capture sunlight; consumers (herbivores, carnivores) transfer energy; decomposers recycle nutrients. By Lindeman’s 10% Law, only ~10% of stored energy passes from one trophic level to the next.',
+    example: 'Grass (1000 J) → Grasshopper (100 J) → Frog (10 J) → Snake (1 J).',
+  },
+  {
+    id: 'bio-evolution',
+    subjectId: 'bio',
+    topic: 'Evolution & Darwin’s Natural Selection',
+    keywords: ['evolution', 'darwin', 'natural selection', 'adaptation', 'fossil', 'homologous', 'speciation'],
+    summary:
+      'Natural selection acts on heritable variations within populations: individuals better adapted to their environment survive and reproduce more successfully, gradually changing allele frequencies over generations.',
+    example: 'Antibiotic resistance in bacteria and Darwin’s Galapagos finch beaks.',
+  },
+
+  // MORE ENGLISH
+  {
+    id: 'eng-parts-speech',
+    subjectId: 'eng',
+    topic: 'Parts of Speech & Sentence Structure',
+    keywords: ['noun', 'pronoun', 'verb', 'adjective', 'adverb', 'preposition', 'conjunction', 'interjection', 'clause'],
+    summary:
+      'The 8 Parts of Speech: Noun (name), Pronoun (replaces noun), Verb (action/state), Adjective (modifies noun), Adverb (modifies verb/adj/adverb), Preposition (relationship/place/time), Conjunction (joins words/clauses), Interjection (exclamation).',
+    example: 'Independent clause expresses a complete thought; subordinate (dependent) clause relies on a main clause.',
+  },
+
+  // COMPUTER SCIENCE
+  {
+    id: 'cs-ds-algo',
+    subjectId: 'cs',
+    topic: 'Data Structures & Big-O Time Complexity',
+    keywords: ['algorithm', 'big o', 'complexity', 'array', 'linked list', 'stack', 'queue', 'tree', 'hash', 'sorting', 'binary search'],
+    summary:
+      'Big-O describes worst-case growth rate of runtime/space with input size n. Stack uses LIFO; Queue uses FIFO. Hash tables average O(1) lookup. Binary Search runs in O(log n) on sorted arrays. Merge Sort & Quick Sort average O(n log n).',
+    formula: 'O(1) < O(log n) < O(n) < O(n log n) < O(n²) < O(2ⁿ)',
+    example: 'Binary search cuts the search interval in half on each step, finding a target in 1,000,000 items in ~20 comparisons.',
+  },
+  {
+    id: 'cs-oop',
+    subjectId: 'cs',
+    topic: 'Object-Oriented Programming (4 Pillars of OOP)',
+    keywords: ['oop', 'class', 'object', 'encapsulation', 'inheritance', 'polymorphism', 'abstraction', 'programming'],
+    summary:
+      'OOP organizes code around objects bundling state and behavior. Four pillars: Encapsulation (hiding internal state via access modifiers), Abstraction (exposing essential interfaces), Inheritance (reusing/extending parent classes), Polymorphism (one interface, multiple implementations).',
+  },
+  {
+    id: 'cs-dbms-net',
+    subjectId: 'cs',
+    topic: 'SQL, DBMS Normalization & OSI Network Layers',
+    keywords: ['sql', 'database', 'dbms', 'primary key', 'foreign key', 'osi', 'tcp', 'ip', 'http', 'network'],
+    summary:
+      'In SQL/RDBMS, a Primary Key uniquely identifies each row; a Foreign Key links to a primary key in another table. The 7 OSI layers (Physical, Data Link, Network, Transport, Session, Presentation, Application) standardize network communication; TCP ensures reliable ordered delivery while UDP prioritizes speed.',
+  },
+
+  // HISTORY
+  {
+    id: 'his-revolutions',
+    subjectId: 'his',
+    topic: 'French Revolution & Rise of Modern Democracy',
+    keywords: ['french revolution', 'history', 'bastille', 'estate', 'robespierre', 'napoleon', 'liberty', '1789'],
+    summary:
+      'Triggered in 1789 by fiscal crisis, heavy taxation on the Third Estate, and Enlightenment ideas. Key milestones: Storming of the Bastille (14 July 1789), Declaration of the Rights of Man, abolition of feudalism and monarchy, Reign of Terror, and eventual rise of Napoleon.',
+  },
+  {
+    id: 'his-industrial',
+    subjectId: 'his',
+    topic: 'The Industrial Revolution & Modern World Wars',
+    keywords: ['industrial revolution', 'world war', 'ww1', 'ww2', 'steam engine', 'treaty of versailles', 'cold war', 'independence'],
+    summary:
+      'Starting in 18th-century Britain, mechanization (steam engine, spinning jenny, railways) shifted economies from agrarian workshops to factories. World War I (1914–1918) redrew empires and led to the Treaty of Versailles; World War II (1939–1945) ended with the founding of the UN and the start of decolonization and the Cold War.',
+  },
+
+  // GEOGRAPHY
+  {
+    id: 'geo-earth-climate',
+    subjectId: 'geo',
+    topic: 'Earth Layers, Plate Tectonics & Atmosphere',
+    keywords: ['earth', 'crust', 'mantle', 'core', 'plate tectonics', 'earthquake', 'volcano', 'atmosphere', 'troposphere', 'stratosphere', 'monsoon', 'latitude', 'longitude'],
+    summary:
+      'Earth’s interior consists of the thin solid Crust, viscous Mantle, liquid Outer Core, and solid iron-nickel Inner Core. Tectonic plate boundaries (convergent, divergent, transform) cause earthquakes, mountains, and volcanoes. Atmosphere layers upward: Troposphere (weather), Stratosphere (ozone layer), Mesosphere, Thermosphere, Exosphere.',
+  },
+
+  // ECONOMICS & CIVICS
+  {
+    id: 'eco-demand-supply',
+    subjectId: 'eco',
+    topic: 'Law of Demand, Supply, GDP & Inflation',
+    keywords: ['economics', 'demand', 'supply', 'equilibrium', 'gdp', 'inflation', 'monetary', 'fiscal', 'elasticity', 'constitution', 'democracy', 'rights'],
+    summary:
+      'Law of Demand: quantity demanded falls as price rises (ceteris paribus). Law of Supply: quantity supplied rises with price. Market equilibrium occurs where Demand = Supply. GDP = C + I + G + (X − M) measures total domestic output; Inflation is sustained general price rise controlled via central bank interest rates (monetary policy) and government tax/spending (fiscal policy).',
+    formula: 'GDP = C + I + G + (X − M)',
+  },
 ];

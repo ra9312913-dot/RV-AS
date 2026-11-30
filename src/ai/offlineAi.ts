@@ -1,11 +1,12 @@
 import { dbAll, dbPut } from '../db/studyDb';
 import { recognizeStrokesOffline } from '../ocr/handwritingOcr';
-import type { BookItem, Flashcard, NotebookPage, Subject } from '../types';
+import type { BookItem, NotebookPage, Subject } from '../types';
 import { KNOWLEDGE_BASE, type KnowledgeEntry } from './knowledgeBase';
 import { solveOfflineMath } from './mathSolver';
+import { solveSubjectProblem } from './subjectSolver';
 
 export interface AiCitation {
-  kind: 'notebook' | 'book' | 'flashcard' | 'curriculum';
+  kind: 'notebook' | 'book' | 'curriculum';
   id: string;
   title: string;
   subjectId?: string;
@@ -38,7 +39,7 @@ const STOPWORDS = new Set([
 export function tokenize(text: string): string[] {
   return text
     .toLowerCase()
-    .replace(/[^\p{L}\p{N}^²+\-*/=.]+/gu, ' ')
+    .replace(/[^\p{L}\p{N}^²³+\-*/=.]+/gu, ' ')
     .split(/\s+/)
     .map((t) => t.trim())
     .filter((t) => t.length > 1 && !STOPWORDS.has(t));
@@ -78,11 +79,10 @@ function scoreOverlap(
   return score;
 }
 
-function extractBestPassage(text: string, tokens: string[], maxLen = 420): string {
+function extractBestPassage(text: string, tokens: string[], maxLen = 440): string {
   const clean = text.replace(/\r\n/g, '\n').trim();
   if (clean.length <= maxLen) return clean;
 
-  // Split into sentence/paragraph chunks and score each window
   const chunks = clean
     .split(/\n{2,}|(?<=[.!?])\s+/)
     .map((c) => c.trim())
@@ -110,13 +110,16 @@ function extractBestPassage(text: string, tokens: string[], maxLen = 420): strin
     for (const t of tokens) {
       if (low.includes(t)) sc += t.length >= 5 ? 3 : 2;
     }
+    // Slight preference for definitional / explanatory lines
+    if (/\b(is defined as|means|equals|formula|because|therefore|law)\b|=/.test(low) && sc > 0) {
+      sc += 1.2;
+    }
     if (sc > bestChunkScore) {
       bestChunkScore = sc;
       bestChunkIdx = idx;
     }
   });
 
-  // Assemble surrounding sentences up to maxLen
   let combined = chunks[bestChunkIdx];
   let nextIdx = bestChunkIdx + 1;
   while (nextIdx < chunks.length && combined.length + chunks[nextIdx].length + 1 <= maxLen) {
@@ -136,7 +139,7 @@ export async function askOfflineAi(
   if (!trimmed) {
     return {
       answer:
-        'Type a question, math problem, or topic from your textbooks or notes to get an instant offline answer.',
+        'Type a question, equation, or problem from any subject. I only read from your Notes and Textbooks offline.',
       citations: [],
     };
   }
@@ -144,16 +147,17 @@ export async function askOfflineAi(
   if (/^(hi|hello|hey|help|namaste)\b/i.test(trimmed)) {
     return {
       answer:
-        'Hello! I am your 100% offline study assistant. No internet is needed—everything runs directly on this device.\n\nYou can ask me to:\n• Answer doubts directly from your imported PDF Textbooks & Study Guides\n• Solve math expressions, percentages, linear equations (2x + 5 = 15), or quadratics (x^2 - 5x + 6 = 0)\n• Convert units (e.g., "convert 5 km to m" or "convert 37 c to f")\n• Explain Physics, Chemistry, Maths, Biology, English, or Hindi concepts\n• Search your saved Notebook notes and Flashcards.',
+        'Hello! I am Novi AI, your 100% offline tutor.\n\n• Sources I read: strictly your Notes and Textbooks (never your Library stories, Flashcards, or Practical files).\n• Maths solver: equations, simultaneous systems, calculus derivatives/integrals, factoring, geometry, statistics, percentages & unit conversions.\n• All-subject problem solver: Physics (F=ma, kinematics, Ohm’s law, resistors, energy, waves), Chemistry (all 118 elements, molar mass of any formula, moles, molarity, gas law, pH), Biology (DNA/mRNA transcription, Punnett squares, 10% law), CS (binary/hex conversions, logic gates), History, Geography, Economics, English & Hindi.',
       citations: [],
     };
   }
 
-  // 1. Try On-Device Math & Equation Solver
+  // 1. On-Device Maths & Equation Solver
   const math = solveOfflineMath(trimmed);
   if (math && math.handled) {
     return {
       answer: `${math.title}: ${math.answer}`,
+      formula: math.formula,
       steps: math.steps,
       citations: [],
       suggestedCard: {
@@ -164,23 +168,54 @@ export async function askOfflineAi(
     };
   }
 
+  // 2. On-Device Multi-Subject Problem Solver (Physics, Chemistry, Biology, CS, Geography, Economics)
+  const solvedSubject = solveSubjectProblem(trimmed);
+  if (solvedSubject && solvedSubject.handled) {
+    return {
+      answer: `${solvedSubject.title}: ${solvedSubject.answer}`,
+      formula: solvedSubject.formula,
+      steps: solvedSubject.steps,
+      citations: [],
+      suggestedCard: {
+        front: trimmed,
+        back: `${solvedSubject.answer}\n${solvedSubject.steps.join(' | ')}`,
+        subjectId:
+          subjectFilterId !== 'all'
+            ? subjectFilterId
+            : subjects.some((s) => s.id === solvedSubject.subjectId)
+              ? solvedSubject.subjectId
+              : subjects[0]?.id || 'phy',
+      },
+    };
+  }
+
   const tokens = tokenize(trimmed);
 
-  // 2. Search Student's Offline Vault (Textbooks page-by-page, Notebook pages, Flashcards)
-  const [pages, books, flashcards] = await Promise.all([
+  // 3. STRICT SOURCE RESTRICTION: Read ONLY from Notes ('pages') and Textbooks ('books' where kind === 'textbook')
+  const [pages, books] = await Promise.all([
     dbAll<NotebookPage>('pages'),
     dbAll<BookItem>('books'),
-    dbAll<Flashcard>('flashcards'),
   ]);
 
   const subjectMap = new Map(subjects.map((s) => [s.id, s.name]));
+  const pageIndexById = new Map<string, number>();
+  const pagesBySubj = new Map<string, NotebookPage[]>();
+  for (const p of pages) {
+    const list = pagesBySubj.get(p.subjectId) || [];
+    list.push(p);
+    pagesBySubj.set(p.subjectId, list);
+  }
+  for (const list of pagesBySubj.values()) {
+    list.sort((a, b) => a.createdAt - b.createdAt);
+    list.forEach((p, idx) => pageIndexById.set(p.id, idx + 1));
+  }
+
   const textbookHits: Array<{ score: number; cite: AiCitation }> = [];
-  const noteAndCardHits: Array<{ score: number; cite: AiCitation }> = [];
+  const noteHits: Array<{ score: number; cite: AiCitation }> = [];
 
   for (const b of books) {
     if (b.kind !== 'textbook') continue;
     if (focusedBookId !== 'all' && b.id !== focusedBookId) continue;
-    // If subject filter is active, allow matching textbooks OR untagged textbooks (with slight boost to matching subject)
     if (
       focusedBookId === 'all' &&
       subjectFilterId !== 'all' &&
@@ -194,7 +229,6 @@ export async function askOfflineAi(
       subjectFilterId !== 'all' && b.subjectId === subjectFilterId ? 3 : 0;
 
     if (b.pageTexts && b.pageTexts.length > 0) {
-      // Search page-by-page so we can cite the exact textbook page!
       let bestForBook: { score: number; page: number; text: string } | null = null;
       for (let idx = 0; idx < b.pageTexts.length; idx++) {
         const pgText = b.pageTexts[idx];
@@ -251,45 +285,29 @@ export async function askOfflineAi(
       .filter(Boolean)
       .join('\n');
     const combinedBody = [p.textNote, boxText, ocr].filter(Boolean).join('\n');
-    const text = `${p.title} ${combinedBody}`.trim();
+    const dynNum = pageIndexById.get(p.id) || 1;
+    const pageLabel = `Page ${dynNum}`;
+    const subjectName = subjectMap.get(p.subjectId) || 'Notebook';
+    const text = `${subjectName} ${pageLabel} ${p.title} ${combinedBody}`.trim();
     if (!text) continue;
-    const sc = scoreOverlap(tokens, trimmed, text, [p.title, subjectMap.get(p.subjectId) || '']);
+    const sc = scoreOverlap(tokens, trimmed, text, [pageLabel, subjectName]);
     if (sc > 0) {
-      const displayTitle = /^\d+$/.test(p.title.trim()) ? `Page ${p.title.trim()}` : p.title;
-      noteAndCardHits.push({
+      noteHits.push({
         score: sc,
         cite: {
           kind: 'notebook',
           id: p.id,
-          title: `${subjectMap.get(p.subjectId) || 'Notebook'} — ${displayTitle}`,
+          title: `${subjectName} — ${pageLabel}`,
           subjectId: p.subjectId,
-          snippet: extractBestPassage(combinedBody || displayTitle, tokens, 260),
+          snippet: extractBestPassage(combinedBody || pageLabel, tokens, 280),
         },
       });
     }
   }
 
-  for (const f of flashcards) {
-    if (subjectFilterId !== 'all' && f.subjectId !== subjectFilterId) continue;
-    const text = `${f.front} ${f.back}`;
-    const sc = scoreOverlap(tokens, trimmed, text);
-    if (sc > 0) {
-      noteAndCardHits.push({
-        score: sc,
-        cite: {
-          kind: 'flashcard',
-          id: f.id,
-          title: `Flashcard: ${f.front}`,
-          subjectId: f.subjectId,
-          snippet: f.back,
-        },
-      });
-    }
-  }
+  noteHits.sort((a, b) => b.score - a.score);
 
-  noteAndCardHits.sort((a, b) => b.score - a.score);
-
-  // 3. Search Built-in Offline Curriculum Knowledge Base
+  // 4. Built-in Offline Cross-Subject Curriculum Reference
   const kbHits: Array<{ score: number; entry: KnowledgeEntry }> = [];
   if (focusedBookId === 'all') {
     for (const entry of KNOWLEDGE_BASE) {
@@ -304,12 +322,12 @@ export async function askOfflineAi(
   }
 
   const topBook = textbookHits[0];
-  const topNote = noteAndCardHits[0];
+  const topNote = noteHits[0];
   const topKb = kbHits[0];
 
   const allCitations: AiCitation[] = [
     ...textbookHits.slice(0, 3).map((t) => t.cite),
-    ...noteAndCardHits.slice(0, 2).map((n) => n.cite),
+    ...noteHits.slice(0, 2).map((n) => n.cite),
   ];
 
   if (topKb) {
@@ -322,7 +340,6 @@ export async function askOfflineAi(
     });
   }
 
-  // Build synthesized answer prioritizing Textbook evidence when textbooks match well
   const parts: string[] = [];
 
   if (topBook && (!topKb || topBook.score >= topKb.score * 0.85)) {
@@ -332,10 +349,10 @@ export async function askOfflineAi(
     }
   }
 
-  if (topKb && topKb.score >= 3) {
+  if (topKb && topKb.score >= 2.5) {
     parts.push(
       parts.length > 0
-        ? `Concept Summary — ${topKb.entry.topic}:\n${topKb.entry.summary}`
+        ? `Subject Concept — ${topKb.entry.topic}:\n${topKb.entry.summary}`
         : `${topKb.entry.topic}\n\n${topKb.entry.summary}`
     );
   } else if (topBook && parts.length === 0) {
@@ -343,20 +360,22 @@ export async function askOfflineAi(
   }
 
   if (topNote && topNote.score >= 2) {
-    parts.push(`From your saved ${topNote.cite.title}:\n"${topNote.cite.snippet}"`);
+    parts.push(`From your notes (${topNote.cite.title}):\n"${topNote.cite.snippet}"`);
   }
 
   if (parts.length > 0) {
     const primarySubj =
       topBook?.cite.subjectId ||
-      topKb?.entry.subjectId ||
       topNote?.cite.subjectId ||
-      (subjectFilterId === 'all' ? 'phy' : subjectFilterId);
+      (topKb && subjects.some((s) => s.id === topKb.entry.subjectId)
+        ? topKb.entry.subjectId
+        : undefined) ||
+      (subjectFilterId === 'all' ? subjects[0]?.id || 'phy' : subjectFilterId);
 
     return {
       answer: parts.join('\n\n'),
-      formula: topKb && topKb.score >= 3 ? topKb.entry.formula : undefined,
-      example: topKb && topKb.score >= 3 ? topKb.entry.example : undefined,
+      formula: topKb && topKb.score >= 2.5 ? topKb.entry.formula : undefined,
+      example: topKb && topKb.score >= 2.5 ? topKb.entry.example : undefined,
       citations: allCitations,
       suggestedCard: {
         front: topKb && topKb.score >= 4 ? topKb.entry.topic : trimmed,
@@ -370,16 +389,9 @@ export async function askOfflineAi(
     };
   }
 
-  const sampleTopics = KNOWLEDGE_BASE.filter(
-    (e) => subjectFilterId === 'all' || e.subjectId === subjectFilterId
-  )
-    .slice(0, 4)
-    .map((e) => e.topic);
-
   return {
     answer:
-      `I couldn't find an exact match in your imported textbooks, notes, or curriculum reference for "${trimmed}".\n\nTry:\n• Importing your subject PDF in My Textbooks so I can search every page offline\n• Asking a math problem (e.g. "2x + 7 = 19", "x^2 - 5x + 6 = 0", "15% of 240", "convert 3 km to m")\n• Using core keywords (e.g. "Newton's second law", "photosynthesis", "Ohm's law", "quadratic")` +
-      (sampleTopics.length ? `\n\nSuggested topics:\n• ${sampleTopics.join('\n• ')}` : ''),
+      `I couldn't find an exact match in your Notes, Textbooks, or offline curriculum knowledge for "${trimmed}".\n\nTry:\n• Importing your subject PDF in My Textbooks or adding notes in your Subject Notebook\n• Asking any calculation or problem (e.g. "x^2 - 5x + 6 = 0", "molar mass of H2SO4", "mass = 5 kg, acceleration = 4 m/s^2 find force", "cross Tt x Tt", "42 decimal to binary")`,
     citations: [],
   };
 }

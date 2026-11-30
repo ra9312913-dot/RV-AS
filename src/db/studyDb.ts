@@ -4,13 +4,14 @@ import type {
   BookItem,
   Flashcard,
   NotebookPage,
+  PracticalRecord,
   StudyLog,
   Subject,
 } from '../types';
 
 const DB_NAME = 'studyapp';
-const DB_VERSION = 1;
-const STORES = ['kv', 'books', 'blobs', 'pages', 'flashcards', 'logs'] as const;
+const DB_VERSION = 2;
+const STORES = ['kv', 'books', 'blobs', 'pages', 'flashcards', 'logs', 'practicals'] as const;
 type StoreName = (typeof STORES)[number];
 
 export const DEFAULT_SUBJECTS: Subject[] = [
@@ -32,6 +33,7 @@ const memoryStores: Record<StoreName, Map<string, unknown>> = {
   pages: new Map(),
   flashcards: new Map(),
   logs: new Map(),
+  practicals: new Map(),
 };
 
 export function isUsingMemoryFallback(): boolean {
@@ -349,6 +351,71 @@ export async function seedStarterContentIfNeeded(): Promise<void> {
   await dbPut('kv', { key: 'seeded_v1', value: true });
 }
 
+export async function seedStarterPracticalsIfNeeded(): Promise<void> {
+  const seeded = await dbGet<{ key: string; value: boolean }>('kv', 'seeded_practicals_v1');
+  if (seeded?.value) return;
+
+  const existing = await dbAll<PracticalRecord>('practicals');
+  if (existing.length === 0) {
+    const today = new Date().toISOString().slice(0, 10);
+    const now = Date.now();
+    const starters: PracticalRecord[] = [
+      {
+        id: 'prac-phy-ohm',
+        subjectId: 'phy',
+        experimentNumber: 1,
+        title: "Verification of Ohm's Law (Resistance of Wire)",
+        date: today,
+        aim: 'To determine resistance per cm of a given wire by plotting a graph of potential difference (V) versus current (I).',
+        apparatus: 'Battery eliminator, ammeter (0–3 A), voltmeter (0–3 V), rheostat, resistance wire, plug key, connecting wires.',
+        theory: "According to Ohm's law, at constant temperature, the current I flowing through a metallic conductor is directly proportional to the potential difference V across its ends: V = I · R.",
+        procedure: '1. Connect the ammeter in series and voltmeter in parallel across the resistance wire.\n2. Adjust the rheostat to record 5 sets of ammeter (I) and voltmeter (V) readings.\n3. Plot V vs I and compute R = ΔV / ΔI.',
+        observationHeaders: ['S.No', 'Voltmeter V (V)', 'Ammeter I (A)', 'R = V/I (Ω)'],
+        observationRows: [
+          { cells: ['1', '0.50', '0.25', '2.00'] },
+          { cells: ['2', '1.00', '0.50', '2.00'] },
+          { cells: ['3', '1.50', '0.75', '2.00'] },
+        ],
+        calculations: 'Mean Resistance R = (2.00 + 2.00 + 2.00) / 3 = 2.00 Ω',
+        result: 'The V–I graph is a straight line passing through the origin, verifying Ohm’s Law. Mean resistance R = 2.00 Ω.',
+        precautions: '1. Keep connections tight and clean.\n2. Open the plug key when not taking readings to avoid heating the wire.',
+        sketchStrokes: [],
+        attachments: [],
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: 'prac-che-titration',
+        subjectId: 'che',
+        experimentNumber: 1,
+        title: 'Volumetric Analysis: Oxalic Acid vs NaOH Titration',
+        date: today,
+        aim: 'To determine the molarity of given NaOH solution by titrating it against standard M/20 Oxalic Acid solution.',
+        apparatus: 'Burette (50 mL), pipette (10 mL), conical flask, funnel, burette stand, phenolphthalein indicator, M/20 oxalic acid, NaOH solution.',
+        theory: 'Neutralization reaction: H₂C₂O₄ + 2 NaOH → Na₂C₂O₄ + 2 H₂O. Using n₁M₁V₁ = n₂M₂V₂ with phenolphthalein indicator (colourless to pale pink endpoint).',
+        procedure: '1. Rinse and fill the burette with NaOH solution.\n2. Pipette 10 mL of M/20 oxalic acid into a clean conical flask and add 2 drops of phenolphthalein.\n3. Titrate until a permanent faint pink colour appears and note concordant readings.',
+        observationHeaders: ['S.No', 'Initial Burette (mL)', 'Final Burette (mL)', 'Volume Used (mL)'],
+        observationRows: [
+          { cells: ['1', '0.0', '10.2', '10.2'] },
+          { cells: ['2', '10.2', '20.2', '10.0'] },
+          { cells: ['3', '20.2', '30.2', '10.0'] },
+        ],
+        calculations: 'Concordant volume V₂ = 10.0 mL. Using 2 · M₁V₁ = 1 · M₂V₂ ⇒ M₂ = (2 × 0.05 × 10) / 10 = 0.10 M.',
+        result: 'The molarity of the given NaOH solution is 0.10 mol/L.',
+        precautions: '1. Read lower meniscus of colourless solutions at eye level.\n2. Swirl the flask continuously near the end point.',
+        sketchStrokes: [],
+        attachments: [],
+        createdAt: now,
+        updatedAt: now,
+      },
+    ];
+    for (const rec of starters) {
+      await dbPut('practicals', rec);
+    }
+  }
+  await dbPut('kv', { key: 'seeded_practicals_v1', value: true });
+}
+
 export interface FullBackupPayload {
   version: number;
   exportedAt: string;
@@ -357,6 +424,7 @@ export interface FullBackupPayload {
   flashcards: Flashcard[];
   logs: StudyLog[];
   books: BookItem[];
+  practicals?: PracticalRecord[];
   textBlobs: Array<{ id: string; data: string; mimeType: string }>;
 }
 
@@ -366,6 +434,7 @@ export async function exportFullBackup(): Promise<FullBackupPayload> {
   const flashcards = await dbAll<Flashcard>('flashcards');
   const logs = await dbAll<StudyLog>('logs');
   const books = await dbAll<BookItem>('books');
+  const practicals = await dbAll<PracticalRecord>('practicals');
   const blobs = await dbAll<BlobRecord>('blobs');
 
   const textBlobs = blobs
@@ -373,13 +442,14 @@ export async function exportFullBackup(): Promise<FullBackupPayload> {
     .map((b) => ({ id: b.id, data: b.data as string, mimeType: b.mimeType }));
 
   return {
-    version: 1,
+    version: 2,
     exportedAt: new Date().toISOString(),
     settings,
     pages,
     flashcards,
     logs,
     books: books.filter((b) => b.format === 'txt'),
+    practicals,
     textBlobs,
   };
 }
@@ -393,5 +463,6 @@ export async function importFullBackup(payload: FullBackupPayload): Promise<void
   for (const f of payload.flashcards || []) await dbPut('flashcards', f);
   for (const l of payload.logs || []) await dbPut('logs', l);
   for (const b of payload.books || []) await dbPut('books', b);
+  for (const pr of payload.practicals || []) await dbPut('practicals', pr);
   for (const tb of payload.textBlobs || []) await dbPut('blobs', tb);
 }

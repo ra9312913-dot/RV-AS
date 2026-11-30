@@ -208,7 +208,7 @@ export const AnnotatablePdfCanvas: React.FC<AnnotatablePdfCanvasProps> = ({
         canvas.width = viewport.width;
         canvas.height = viewport.height;
         setDims({ w: viewport.width, h: viewport.height });
-        const task = page.render({ canvasContext: ctx, viewport, canvas });
+        const task = page.render({ canvasContext: ctx, viewport });
         renderTaskRef.current = task;
         await task.promise;
         renderTaskRef.current = null;

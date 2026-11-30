@@ -1,17 +1,17 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { BookOpen, BookText, Bot, NotebookPen, Search as SearchIcon } from 'lucide-react';
+import { BookOpen, BookText, NotebookPen, Search as SearchIcon } from 'lucide-react';
 import type { AppSettings, BookItem, Flashcard, NotebookPage, RouteEntry } from '../types';
 import { dbAll, dbPut } from '../db/studyDb';
-import { KNOWLEDGE_BASE } from '../ai/knowledgeBase';
 import { recognizeStrokesOffline } from '../ocr/handwritingOcr';
 
 interface SearchResult {
   id: string;
-  kind: 'notebook' | 'textbook' | 'story' | 'flashcard' | 'curriculum';
+  kind: 'notebook' | 'textbook' | 'story' | 'flashcard';
   title: string;
   subtitle: string;
   snippet: string;
   subjectId?: string;
+  page?: number;
 }
 
 interface SearchScreenProps {
@@ -70,10 +70,28 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ settings, onNavigate
 
   const results = useMemo(() => {
     const q = query.trim().toLowerCase();
+    // Only show results once the user actually types a query (no upfront suggestions)
+    if (!q) return [];
+
     const subjectMap = new Map(settings.subjects.map((s) => [s.id, s.name]));
+    const pageIndexById = new Map<string, number>();
+    const pagesBySubj = new Map<string, NotebookPage[]>();
+    for (const p of pages) {
+      const list = pagesBySubj.get(p.subjectId) || [];
+      list.push(p);
+      pagesBySubj.set(p.subjectId, list);
+    }
+    for (const list of pagesBySubj.values()) {
+      list.sort((a, b) => a.createdAt - b.createdAt);
+      list.forEach((p, idx) => pageIndexById.set(p.id, idx + 1));
+    }
+
     const out: SearchResult[] = [];
 
     for (const p of pages) {
+      const subjectName = subjectMap.get(p.subjectId) || 'Notebook';
+      const dynNum = pageIndexById.get(p.id) || 1;
+      const pageLabel = `Page ${dynNum}`;
       const ocr = (p.ocrText || '').trim();
       const boxText = (p.textBoxes || [])
         .map((b) => b.text)
@@ -81,22 +99,22 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ settings, onNavigate
         .join(' ')
         .trim();
       const note = [p.textNote, boxText].filter(Boolean).join(' ').trim();
-      const hay = `${p.title} ${note} ${ocr}`.toLowerCase();
-      if (!q || hay.includes(q)) {
-        const matchedOcr = q && ocr.toLowerCase().includes(q);
-        const matchedNote = q && note.toLowerCase().includes(q);
+      const hay = `${subjectName} ${pageLabel} ${dynNum} ${p.title} ${note} ${ocr}`.toLowerCase();
+
+      if (hay.includes(q)) {
+        const matchedOcr = ocr.toLowerCase().includes(q);
+        const matchedNote = note.toLowerCase().includes(q);
         const rawSnippet = matchedOcr
           ? excerptAround(ocr, q)
           : matchedNote
             ? excerptAround(note, q)
             : note || ocr || 'Handwritten stylus page';
 
-        const displayTitle = /^\d+$/.test(p.title.trim()) ? `Page ${p.title.trim()}` : p.title;
         out.push({
           id: p.id,
           kind: 'notebook',
-          title: displayTitle,
-          subtitle: `${subjectMap.get(p.subjectId) || 'Notebook'} · ${p.strokes.length} strokes${
+          title: `${subjectName} — ${pageLabel}`,
+          subtitle: `${subjectName} · ${pageLabel} · ${p.strokes.length} strokes${
             matchedOcr || (!note && ocr) ? ' · Handwritten OCR' : ''
           }`,
           snippet: rawSnippet,
@@ -106,46 +124,50 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ settings, onNavigate
     }
 
     for (const b of books) {
-      const hay = `${b.title} ${b.author || ''} ${b.extractedText}`.toLowerCase();
-      if (!q || hay.includes(q)) {
+      const subjectName = b.subjectId ? subjectMap.get(b.subjectId) || '' : '';
+      let matchedPage: number | undefined;
+      let matchedSnippet = '';
+
+      if (b.pageTexts && b.pageTexts.length > 0) {
+        for (let idx = 0; idx < b.pageTexts.length; idx++) {
+          const pgText = b.pageTexts[idx] || '';
+          const pageLabel = `page ${idx + 1}`;
+          if (pgText.toLowerCase().includes(q) || pageLabel.includes(q)) {
+            matchedPage = idx + 1;
+            matchedSnippet = excerptAround(pgText, q, 160);
+            break;
+          }
+        }
+      }
+
+      const hay = `${subjectName} ${b.title} ${b.author || ''} ${b.extractedText}`.toLowerCase();
+      if (hay.includes(q) || matchedPage !== undefined) {
         out.push({
           id: b.id,
           kind: b.kind,
-          title: b.title,
-          subtitle: `${b.kind === 'textbook' ? 'Textbook' : 'Library'} · ${b.format.toUpperCase()}`,
-          snippet: excerptAround(b.extractedText || '', q, 160),
+          title: matchedPage ? `${b.title} (Page ${matchedPage})` : b.title,
+          subtitle: `${b.kind === 'textbook' ? 'Textbook' : 'Library'}${
+            subjectName ? ` · ${subjectName}` : ''
+          } · ${b.format.toUpperCase()}`,
+          snippet: matchedSnippet || excerptAround(b.extractedText || '', q, 160),
           subjectId: b.subjectId,
+          page: matchedPage,
         });
       }
     }
 
     for (const f of cards) {
-      const hay = `${f.front} ${f.back}`.toLowerCase();
-      if (!q || hay.includes(q)) {
+      const subjectName = subjectMap.get(f.subjectId) || 'Study';
+      const hay = `${subjectName} ${f.front} ${f.back}`.toLowerCase();
+      if (hay.includes(q)) {
         out.push({
           id: f.id,
           kind: 'flashcard',
           title: f.front,
-          subtitle: `Flashcard · ${subjectMap.get(f.subjectId) || 'Study'}`,
+          subtitle: `Flashcard · ${subjectName}`,
           snippet: f.back,
           subjectId: f.subjectId,
         });
-      }
-    }
-
-    if (q.length >= 2) {
-      for (const k of KNOWLEDGE_BASE) {
-        const hay = `${k.topic} ${k.summary} ${k.keywords.join(' ')}`.toLowerCase();
-        if (hay.includes(q)) {
-          out.push({
-            id: k.id,
-            kind: 'curriculum',
-            title: k.topic,
-            subtitle: `Offline Reference · ${subjectMap.get(k.subjectId) || k.subjectId}`,
-            snippet: k.summary,
-            subjectId: k.subjectId,
-          });
-        }
       }
     }
 
@@ -164,15 +186,20 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ settings, onNavigate
         });
       }
     } else if (r.kind === 'textbook') {
-      onNavigate({ name: 'textbooks', title: 'My Textbooks', initialId: r.id });
+      onNavigate({
+        name: 'textbooks',
+        title: 'My Textbooks',
+        initialId: r.id,
+        initialPage: r.page,
+      });
     } else if (r.kind === 'story') {
       onNavigate({ name: 'library', title: 'Library', initialId: r.id });
     } else if (r.kind === 'flashcard') {
       onNavigate({ name: 'study', title: 'Study Tools' });
-    } else if (r.kind === 'curriculum') {
-      onNavigate({ name: 'ai', title: 'Novi AI', initialPrompt: r.title });
     }
   };
+
+  const trimmedQuery = query.trim();
 
   return (
     <div className="mx-auto max-w-4xl space-y-4 pb-8">
@@ -182,15 +209,19 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ settings, onNavigate
           type="text"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search notebooks, handwritten notes, textbooks, library PDFs, flashcards, and formulas..."
+          placeholder="Search pages, subjects, or textbooks..."
           className="min-h-[44px] flex-1 bg-transparent text-base text-[var(--ink)] placeholder:text-[var(--mute)] focus:outline-none"
           autoFocus
         />
       </div>
 
-      {results.length === 0 ? (
+      {!trimmedQuery ? (
+        <div className="slate-card p-10 text-center text-sm text-[var(--mute)]">
+          Type a subject, page number, or textbook keyword to search your offline vault.
+        </div>
+      ) : results.length === 0 ? (
         <div className="slate-card p-10 text-center text-[var(--mute)]">
-          No offline matches found for &ldquo;{query}&rdquo;.
+          No matches found for &ldquo;{trimmedQuery}&rdquo;.
         </div>
       ) : (
         <div className="space-y-2.5">
@@ -206,7 +237,6 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ settings, onNavigate
                 {r.kind === 'textbook' && <BookOpen className="h-5 w-5" />}
                 {r.kind === 'story' && <BookText className="h-5 w-5" />}
                 {r.kind === 'flashcard' && <SearchIcon className="h-5 w-5" />}
-                {r.kind === 'curriculum' && <Bot className="h-5 w-5" />}
               </div>
               <div className="min-w-0 flex-1">
                 <div className="text-base font-semibold text-[var(--ink)]">{r.title}</div>

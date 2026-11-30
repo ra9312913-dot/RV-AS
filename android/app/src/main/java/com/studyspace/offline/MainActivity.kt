@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.util.Base64
 import android.view.View
 import android.view.WindowManager
@@ -37,6 +38,46 @@ class MainActivity : AppCompatActivity() {
     private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
     private var pendingExport: Triple<String, ByteArray, String>? = null
 
+    private fun resolveDisplayName(uri: Uri): String {
+        var name: String? = null
+        try {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) name = cursor.getString(idx)
+                }
+            }
+        } catch (_: Exception) {
+            // Ignore metadata query failure
+        }
+        val clean = (name ?: uri.lastPathSegment ?: "document").substringAfterLast('/')
+        return clean.replace(Regex("[^a-zA-Z0-9._ -]"), "_").ifBlank { "document" }
+    }
+
+    private fun stageUriToCache(uri: Uri): Uri {
+        return try {
+            val dir = File(cacheDir, "picked_imports").apply {
+                if (!exists()) mkdirs()
+                // Clean stale cached imports older than 10 minutes
+                listFiles()?.forEach { old ->
+                    if (System.currentTimeMillis() - old.lastModified() > 600_000L) {
+                        old.delete()
+                    }
+                }
+            }
+            val filename = resolveDisplayName(uri)
+            val destFile = File(dir, "${System.currentTimeMillis()}_$filename")
+            contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(destFile).use { output ->
+                    input.copyTo(output, bufferSize = 65536)
+                }
+            }
+            if (destFile.exists() && destFile.length() > 0L) Uri.fromFile(destFile) else uri
+        } catch (_: Exception) {
+            uri
+        }
+    }
+
     private val filePickerLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             val callback = fileChooserCallback
@@ -50,14 +91,25 @@ class MainActivity : AppCompatActivity() {
 
             val data = result.data
             val clipData = data?.clipData
-            val uris = when {
+            val rawUris = when {
                 clipData != null && clipData.itemCount > 0 -> {
                     Array(clipData.itemCount) { i -> clipData.getItemAt(i).uri }
                 }
                 data?.data != null -> arrayOf(data.data!!)
                 else -> null
             }
-            callback.onReceiveValue(uris)
+
+            if (rawUris == null || rawUris.isEmpty()) {
+                callback.onReceiveValue(null)
+                return@registerForActivityResult
+            }
+
+            Thread {
+                val staged = rawUris.map { uri -> stageUriToCache(uri) }.toTypedArray()
+                runOnUiThread {
+                    callback.onReceiveValue(staged)
+                }
+            }.start()
         }
 
     private val storagePermissionLauncher =
@@ -145,6 +197,8 @@ class MainActivity : AppCompatActivity() {
             domStorageEnabled = true
             databaseEnabled = true
             allowFileAccess = true
+            @Suppress("DEPRECATION")
+            allowFileAccessFromFileURLs = true
             useWideViewPort = true
             loadWithOverviewMode = true
             cacheMode = WebSettings.LOAD_DEFAULT
@@ -170,7 +224,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // Enables <input type="file"> for importing PDFs, EPUB/TXT stories, and JSON backups
+        // Enables <input type="file"> for importing PDFs, TXT/MD docs, and JSON backups on all Android tablets
         webView.webChromeClient = object : WebChromeClient() {
             override fun onShowFileChooser(
                 webView: WebView?,
@@ -180,18 +234,25 @@ class MainActivity : AppCompatActivity() {
                 fileChooserCallback?.onReceiveValue(null)
                 fileChooserCallback = filePathCallback
 
-                val intent = try {
-                    fileChooserParams?.createIntent() ?: Intent(Intent.ACTION_GET_CONTENT).apply {
-                        addCategory(Intent.CATEGORY_OPENABLE)
-                        type = "*/*"
-                    }
-                } catch (_: Exception) {
-                    Intent(Intent.ACTION_GET_CONTENT).apply {
-                        addCategory(Intent.CATEGORY_OPENABLE)
-                        type = "*/*"
+                val docIntent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "*/*"
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    if (fileChooserParams?.mode == FileChooserParams.MODE_OPEN_MULTIPLE) {
+                        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
                     }
                 }
-                filePickerLauncher.launch(intent)
+
+                try {
+                    filePickerLauncher.launch(docIntent)
+                } catch (_: Exception) {
+                    val fallbackIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "*/*"
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    filePickerLauncher.launch(Intent.createChooser(fallbackIntent, "Select PDF or File"))
+                }
                 return true
             }
         }

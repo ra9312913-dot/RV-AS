@@ -1,5 +1,5 @@
 import React from 'react';
-import { BookOpen, BookText, Bot, Clock, Code2, Search, Settings as SettingsIcon } from 'lucide-react';
+import { BookOpen, BookText, Bot, Clock, Code2, FlaskConical, Search, Settings as SettingsIcon } from 'lucide-react';
 import type { AppSettings, RouteEntry, Subject } from '../types';
 
 interface HomeScreenProps {
@@ -60,15 +60,22 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ settings, onNavigate }) 
       route: { name: 'search', title: 'Search' },
     },
     {
-      key: 'study',
+      key: 'practicals',
       tileClass: 'slate-t6',
+      label: 'Practical Records',
+      icon: <FlaskConical className="h-[28px] w-[28px]" />,
+      route: { name: 'practicals', title: 'Practical Records' },
+    },
+    {
+      key: 'study',
+      tileClass: 'slate-t7',
       label: 'Study Tools',
       icon: <Clock className="h-[28px] w-[28px]" />,
       route: { name: 'study', title: 'Study Tools' },
     },
     {
       key: 'settings',
-      tileClass: 'slate-t7',
+      tileClass: 'slate-t8',
       label: 'Settings',
       icon: <SettingsIcon className="h-[28px] w-[28px]" />,
       route: { name: 'settings', title: 'Settings' },

@@ -10,11 +10,13 @@ import {
   requestPersistStorage,
   saveSettings,
   seedStarterContentIfNeeded,
+  seedStarterPracticalsIfNeeded,
 } from './db/studyDb';
 import { HomeScreen } from './screens/HomeScreen';
 import { NotebookScreen } from './screens/NotebookScreen';
 import { TextbooksScreen } from './screens/TextbooksScreen';
 import { LibraryScreen } from './screens/LibraryScreen';
+import { PracticalRecordsScreen } from './screens/PracticalRecordsScreen';
 import { AiTutorScreen } from './screens/AiTutorScreen';
 import { SearchScreen } from './screens/SearchScreen';
 import { StudyToolsScreen } from './screens/StudyToolsScreen';
@@ -72,6 +74,7 @@ export default function App() {
           // Falls back to in-memory storage when browser blocks cookies/site data
         }
         await seedStarterContentIfNeeded();
+        await seedStarterPracticalsIfNeeded();
         const loaded = await loadSettings();
         if (!isUsingMemoryFallback()) {
           requestPersistStorage();
@@ -269,6 +272,14 @@ export default function App() {
             onToggleFingerDraw={handleToggleFingerDraw}
             onToast={showToast}
             onDataChange={refreshCounts}
+          />
+        )}
+
+        {current.name === 'practicals' && (
+          <PracticalRecordsScreen
+            settings={settings}
+            onToggleFingerDraw={handleToggleFingerDraw}
+            onToast={showToast}
           />
         )}
 

@@ -3,6 +3,8 @@ import {
   extractPdfTextPages,
   isPdfFile,
   loadPdfDocument,
+  readFileAsBytes,
+  readFileAsText,
   toPdfBytes,
   type PDFDocumentProxy,
 } from '../pdf/pdfjs';
@@ -172,8 +174,8 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
       const title = rawName.replace(/\.(pdf|txt|md)$/i, '') || 'Untitled Document';
 
       if (pdfDetected) {
-        const buffer = await file.arrayBuffer();
-        const bytes = new Uint8Array(buffer);
+        const bytes = await readFileAsBytes(file);
+        const storedBuffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
         const doc = await loadPdfDocument(bytes);
         const pageTexts = await extractPdfTextPages(doc, 250);
         const item: BookItem = {
@@ -191,11 +193,11 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
           bookmarks: [],
         };
         await dbPut('books', item);
-        await dbPut('blobs', { id, data: buffer, mimeType: 'application/pdf' } as BlobRecord);
+        await dbPut('blobs', { id, data: storedBuffer, mimeType: 'application/pdf' } as BlobRecord);
         setBooks((prev) => [item, ...prev]);
         onToast(`Added PDF (${doc.numPages} pages) to Library`);
       } else {
-        const text = await file.text();
+        const text = await readFileAsText(file);
         const item: BookItem = {
           id,
           kind: 'story',
@@ -204,7 +206,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
           format: 'txt',
           totalPages: 1,
           lastPage: 1,
-          size: file.size,
+          size: file.size || text.length,
           addedAt: Date.now(),
           pageTexts: [text],
           extractedText: text.slice(0, 120000),
@@ -515,7 +517,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
           <input
             ref={fileRef}
             type="file"
-            accept=".pdf,.txt,.md,application/pdf,text/plain"
+            accept="application/pdf,.pdf,text/plain,.txt,.md,*/*"
             onChange={handleImportFile}
             className="hidden"
           />

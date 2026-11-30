@@ -1,10 +1,59 @@
-import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
+import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf';
+import type { PDFDocumentProxy } from 'pdfjs-dist/types/src/display/api';
 
-// Point PDF.js legacy engine at the Chrome 61-compatible offline worker
-pdfjsLib.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs';
+// Point PDF.js legacy ES5 engine at the Chrome 61-compatible offline classic worker
+pdfjsLib.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.js';
 
 export { pdfjsLib };
-export type PDFDocumentProxy = pdfjsLib.PDFDocumentProxy;
+export type { PDFDocumentProxy };
+
+/**
+ * Reads any browser/WebView File into a Uint8Array with FileReader fallback for older WebViews.
+ */
+export async function readFileAsBytes(file: File): Promise<Uint8Array> {
+  if (typeof file.arrayBuffer === 'function') {
+    try {
+      const buf = await file.arrayBuffer();
+      if (buf && buf.byteLength > 0) {
+        return new Uint8Array(buf);
+      }
+    } catch {
+      // Fallback to FileReader below
+    }
+  }
+  const buffer = await new Promise<ArrayBuffer>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (reader.result instanceof ArrayBuffer) {
+        resolve(reader.result);
+      } else {
+        reject(new Error('Could not read file bytes'));
+      }
+    };
+    reader.onerror = () => reject(reader.error || new Error('File read error'));
+    reader.readAsArrayBuffer(file);
+  });
+  return new Uint8Array(buffer);
+}
+
+/**
+ * Reads a File as UTF-8 text with FileReader fallback for older WebViews.
+ */
+export async function readFileAsText(file: File): Promise<string> {
+  if (typeof file.text === 'function') {
+    try {
+      return await file.text();
+    } catch {
+      // Fallback to FileReader below
+    }
+  }
+  return await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result ?? ''));
+    reader.onerror = () => reject(reader.error || new Error('File text read error'));
+    reader.readAsText(file);
+  });
+}
 
 /**
  * Normalizes any stored binary PDF payload (ArrayBuffer, Uint8Array, ArrayBufferView, or numeric array)
@@ -40,8 +89,26 @@ export function toPdfBytes(raw: unknown): Uint8Array | null {
 }
 
 /**
+ * Checks whether byte buffer begins with a valid "%PDF-" signature header.
+ */
+export function hasPdfMagicBytes(bytes: Uint8Array): boolean {
+  const limit = Math.min(bytes.length, 1024);
+  for (let i = 0; i <= limit - 5; i++) {
+    if (
+      bytes[i] === 0x25 &&
+      bytes[i + 1] === 0x50 &&
+      bytes[i + 2] === 0x44 &&
+      bytes[i + 3] === 0x46 &&
+      bytes[i + 4] === 0x2d
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
  * Reliably detects whether a picked File is a PDF via extension, MIME type, or "%PDF-" magic bytes.
- * Needed on Android WebView pickers where content:// URIs may omit ".pdf" or MIME metadata.
  */
 export async function isPdfFile(file: File): Promise<boolean> {
   if (
@@ -52,23 +119,29 @@ export async function isPdfFile(file: File): Promise<boolean> {
     return true;
   }
   try {
-    const head = new Uint8Array(await file.slice(0, 16).arrayBuffer());
-    // Look for "%PDF-" within the first 16 bytes
-    for (let i = 0; i <= head.length - 5; i++) {
-      if (
-        head[i] === 0x25 &&
-        head[i + 1] === 0x50 &&
-        head[i + 2] === 0x44 &&
-        head[i + 3] === 0x46 &&
-        head[i + 4] === 0x2d
-      ) {
-        return true;
-      }
-    }
+    const headBytes = await readFileAsBytes(file.slice(0, 64) as File);
+    return hasPdfMagicBytes(headBytes);
   } catch {
-    // Ignore header inspection failure
+    return false;
   }
-  return false;
+}
+
+let workerScriptLoadedPromise: Promise<void> | null = null;
+
+function ensureMainThreadWorkerScript(): Promise<void> {
+  const win = window as Window & { pdfjsWorker?: unknown };
+  if (win.pdfjsWorker) return Promise.resolve();
+  if (workerScriptLoadedPromise) return workerScriptLoadedPromise;
+
+  workerScriptLoadedPromise = new Promise<void>((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = '/pdf.worker.min.js';
+    script.async = true;
+    script.onload = () => resolve();
+    script.onerror = () => reject(new Error('Failed to load offline PDF engine'));
+    document.head.appendChild(script);
+  });
+  return workerScriptLoadedPromise;
 }
 
 export async function loadPdfDocument(raw: ArrayBuffer | Uint8Array): Promise<PDFDocumentProxy> {
@@ -76,10 +149,29 @@ export async function loadPdfDocument(raw: ArrayBuffer | Uint8Array): Promise<PD
   if (!bytes || bytes.byteLength === 0) {
     throw new Error('PDF file data is empty or unreadable.');
   }
-  const loadingTask = pdfjsLib.getDocument({
-    data: bytes,
-  });
-  return await loadingTask.promise;
+
+  try {
+    const task = pdfjsLib.getDocument({
+      data: bytes.slice(0),
+      disableAutoFetch: true,
+      disableStream: true,
+    });
+    return await task.promise;
+  } catch (workerErr) {
+    // Fallback for WebViews that restrict background Web Workers
+    try {
+      await ensureMainThreadWorkerScript();
+      const fallbackTask = pdfjsLib.getDocument({
+        data: bytes.slice(0),
+        disableWorker: true,
+        disableAutoFetch: true,
+        disableStream: true,
+      } as Parameters<typeof pdfjsLib.getDocument>[0] & { disableWorker: boolean });
+      return await fallbackTask.promise;
+    } catch {
+      throw workerErr;
+    }
+  }
 }
 
 export async function extractPdfTextPages(

@@ -108,11 +108,45 @@ export interface PythonScript {
   updatedAt: number;
 }
 
+export interface PracticalAttachment {
+  id: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  addedAt: number;
+}
+
+export interface PracticalObservationRow {
+  cells: string[];
+}
+
+export interface PracticalRecord {
+  id: string;
+  subjectId: string;
+  experimentNumber: number;
+  title: string;
+  date: string;
+  aim: string;
+  apparatus: string;
+  theory: string;
+  procedure: string;
+  observationHeaders: string[];
+  observationRows: PracticalObservationRow[];
+  calculations: string;
+  result: string;
+  precautions: string;
+  sketchStrokes?: Stroke[];
+  attachments: PracticalAttachment[];
+  createdAt: number;
+  updatedAt: number;
+}
+
 export type ScreenName =
   | 'home'
   | 'notebook'
   | 'textbooks'
   | 'library'
+  | 'practicals'
   | 'ai'
   | 'search'
   | 'study'

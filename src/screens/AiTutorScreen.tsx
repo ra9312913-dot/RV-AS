@@ -23,16 +23,16 @@ interface AiTutorScreenProps {
 }
 
 const STARTER_PROMPTS = [
-  "Explain Newton's second law",
   'Solve x^2 - 5x + 6 = 0',
+  'Molar mass of H2SO4',
+  'mass = 5 kg, acceleration = 3 m/s^2 find force',
   'What is photosynthesis?',
-  "Ohm's law formula",
 ];
 
 const WELCOME_MSG: ChatItem = {
   id: 'welcome',
   role: 'ai',
-  text: 'Ask any study question, formula, or equation. I search your Textbooks, Notebooks, and Flashcards offline.',
+  text: 'Ask any study question, equation, or problem across any subject. I only read from your Notes and Textbooks offline.',
 };
 
 export const AiTutorScreen: React.FC<AiTutorScreenProps> = ({

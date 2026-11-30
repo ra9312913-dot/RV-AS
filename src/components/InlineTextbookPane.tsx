@@ -3,6 +3,8 @@ import {
   extractPdfTextPages,
   isPdfFile,
   loadPdfDocument,
+  readFileAsBytes,
+  readFileAsText,
   toPdfBytes,
   type PDFDocumentProxy,
 } from '../pdf/pdfjs';
@@ -207,8 +209,8 @@ export const InlineTextbookPane: React.FC<InlineTextbookPaneProps> = ({
       const autoSubj = guessSubjectIdFromTitle(title, subjects) || subject.id;
 
       if (isPdf) {
-        const buffer = await file.arrayBuffer();
-        const bytes = new Uint8Array(buffer);
+        const bytes = await readFileAsBytes(file);
+        const storedBuffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
         const doc = await loadPdfDocument(bytes);
         const pageTexts = await extractPdfTextPages(doc, 250);
         const book: BookItem = {
@@ -227,12 +229,12 @@ export const InlineTextbookPane: React.FC<InlineTextbookPaneProps> = ({
           annotations: {},
         };
         await dbPut('books', book);
-        await dbPut('blobs', { id, data: buffer, mimeType: 'application/pdf' } as BlobRecord);
+        await dbPut('blobs', { id, data: storedBuffer, mimeType: 'application/pdf' } as BlobRecord);
         await loadList(id);
         onDataChange();
         onToast(`Imported ${title} (${doc.numPages} pages)`);
       } else {
-        const text = await file.text();
+        const text = await readFileAsText(file);
         const book: BookItem = {
           id,
           kind: 'textbook',
@@ -241,7 +243,7 @@ export const InlineTextbookPane: React.FC<InlineTextbookPaneProps> = ({
           format: 'txt',
           totalPages: 1,
           lastPage: 1,
-          size: file.size,
+          size: file.size || text.length,
           addedAt: Date.now(),
           pageTexts: [text],
           extractedText: text.slice(0, 300000),
@@ -293,7 +295,7 @@ export const InlineTextbookPane: React.FC<InlineTextbookPaneProps> = ({
           <input
             ref={fileRef}
             type="file"
-            accept=".pdf,.txt,.md,application/pdf,text/plain"
+            accept="application/pdf,.pdf,text/plain,.txt,.md,*/*"
             onChange={handleImport}
             className="hidden"
           />

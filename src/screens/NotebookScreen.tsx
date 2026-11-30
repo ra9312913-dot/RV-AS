@@ -4,6 +4,8 @@ import {
   Bot,
   Box,
   Calculator,
+  ChevronLeft,
+  ChevronRight,
   Circle,
   Columns2,
   Compass,
@@ -29,14 +31,13 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import type { AppSettings, InkTool, NotebookPage, PaperStyle, RouteEntry, Stroke, Subject } from '../types';
-import { dbAll, dbDel, dbPut, uid } from '../db/studyDb';
+import { dbAll, dbPut, uid } from '../db/studyDb';
 import { recognizeStrokesOffline } from '../ocr/handwritingOcr';
 import { downloadFileOffline } from '../utils/nativeBridge';
 import { LOGICAL_H, LOGICAL_W, renderNotebookPageToCanvas } from '../utils/canvasRender';
 import { StylusCanvas } from '../components/StylusCanvas';
 import { InlineTextbookPane, type PdfHistoryHandle } from '../components/InlineTextbookPane';
 import type { PdfOverlayTool } from '../components/AnnotatablePdfCanvas';
-import { ConfirmModal } from '../components/PinModal';
 import { MathsAssistantPanel } from '../components/MathsAssistantPanel';
 import { MATH_SYMBOL_GROUPS, type GeometryTool } from '../utils/geometryTools';
 
@@ -92,7 +93,6 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
   const [activeId, setActiveId] = useState<string>('');
   const [showNotes, setShowNotes] = useState(false);
   const [dualView, setDualView] = useState(false);
-  const [confirmDelete, setConfirmDelete] = useState<NotebookPage | null>(null);
   const [loading, setLoading] = useState(true);
 
   // Unified Stylus + Typing Bar state controlling BOTH Notebook and Side Textbook
@@ -329,33 +329,7 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
     setActiveId(created.id);
     setRedoStack([]);
     onDataChange();
-    onToast(`Added page ${nextNum}`);
-  };
-
-  const handleDeletePage = async (page: NotebookPage) => {
-    await dbDel('pages', page.id);
-    const remaining = pages.filter((p) => p.id !== page.id);
-    if (remaining.length === 0) {
-      const fresh: NotebookPage = {
-        id: uid(),
-        subjectId: subject.id,
-        title: '1',
-        paper: settings.defaultPaper || 'ruled',
-        strokes: [],
-        textNote: '',
-        createdAt: Date.now(),
-        updatedAt: Date.now(),
-      };
-      await dbPut('pages', fresh);
-      setPages([fresh]);
-      setActiveId(fresh.id);
-    } else {
-      setPages(remaining);
-      setActiveId(remaining[remaining.length - 1].id);
-    }
-    setConfirmDelete(null);
-    onDataChange();
-    onToast('Page deleted');
+    onToast(`Added Page ${nextNum}`);
   };
 
   const handleUnifiedUndo = () => {
@@ -513,14 +487,6 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
           >
             <Bot className="h-4 w-4 text-[var(--or)]" />
             Novi AI
-          </button>
-          <button
-            type="button"
-            onClick={() => setConfirmDelete(activePage)}
-            aria-label="Delete current page"
-            className="flex min-h-[42px] min-w-[42px] items-center justify-center rounded-xl bg-[var(--danger-bg)] text-[var(--danger)]"
-          >
-            <Trash2 className="h-4 w-4" />
           </button>
         </div>
       </div>
@@ -977,6 +943,16 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
             </div>
           )}
 
+          {/* Dynamic Top Page Indicator */}
+          <div className="flex items-center justify-between px-1 text-xs font-semibold text-[var(--mute)] tabular-nums">
+            <span className="font-serif-display text-sm italic text-[var(--ink)]">
+              Page {activePageNumber}
+            </span>
+            <span>
+              Page {activePageNumber} of {pages.length}
+            </span>
+          </div>
+
           {/* Distraction-Free Stylus, Geometry & Typing Canvas */}
           <StylusCanvas
             hideToolbar
@@ -1008,17 +984,57 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
             onChangePaper={(paper: PaperStyle) => updatePage({ paper })}
             onToast={onToast}
           />
+
+          {/* Dynamic Bottom Page Bar */}
+          <div className="slate-subcard flex items-center justify-between gap-2 px-3.5 py-2 text-xs font-medium text-[var(--mute)] tabular-nums">
+            <button
+              type="button"
+              disabled={activePageNumber <= 1}
+              onClick={() => {
+                const prev = pages[activePageNumber - 2];
+                if (prev) {
+                  setActiveId(prev.id);
+                  setRedoStack([]);
+                }
+              }}
+              className="slate-btn flex min-h-[34px] items-center gap-1 rounded-lg px-2.5 text-xs font-medium disabled:opacity-40"
+            >
+              <ChevronLeft className="h-3.5 w-3.5" />
+              Prev
+            </button>
+
+            <span className="font-semibold text-[var(--ink)]">
+              Page {activePageNumber} of {pages.length}
+            </span>
+
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={activePageNumber >= pages.length}
+                onClick={() => {
+                  const next = pages[activePageNumber];
+                  if (next) {
+                    setActiveId(next.id);
+                    setRedoStack([]);
+                  }
+                }}
+                className="slate-btn flex min-h-[34px] items-center gap-1 rounded-lg px-2.5 text-xs font-medium disabled:opacity-40"
+              >
+                Next
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={handleAddPage}
+                className="slate-btn-or flex min-h-[34px] items-center gap-1 rounded-lg px-2.5 text-xs font-medium whitespace-nowrap"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Page {pages.length + 1}
+              </button>
+            </div>
+          </div>
         </div>
       </div>
-
-      {confirmDelete && (
-        <ConfirmModal
-          message={`Delete page ${activePageNumber} from ${subject.name}?`}
-          confirmLabel="Delete"
-          onConfirm={() => handleDeletePage(confirmDelete)}
-          onCancel={() => setConfirmDelete(null)}
-        />
-      )}
     </div>
   );
 };
