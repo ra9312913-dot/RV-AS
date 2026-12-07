@@ -23,9 +23,15 @@ import {
 } from 'lucide-react';
 import type { BlobRecord, BookItem, StickyNote, Stroke, Subject } from '../types';
 import { dbAll, dbGet, dbPut, guessSubjectIdFromTitle, uid } from '../db/studyDb';
-import { AnnotatablePdfCanvas, type PdfOverlayTool } from './AnnotatablePdfCanvas';
+import { AnnotatablePdfCanvas, type PdfFitMode, type PdfOverlayTool } from './AnnotatablePdfCanvas';
 import { AnnotatableTextCanvas } from './AnnotatableTextCanvas';
 import { createStickyNote } from './TextbookStickyOverlay';
+import {
+  getSafePdfIndexLimit,
+  MAX_EXTRACTED_TEXT_CHARS,
+  MAX_OFFLINE_IMPORT_BYTES,
+  toExactArrayBuffer,
+} from '../utils/deviceMemory';
 
 export interface PdfHistoryHandle {
   undo: () => void;
@@ -66,12 +72,26 @@ export const InlineTextbookPane: React.FC<InlineTextbookPaneProps> = ({
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
   const [textBody, setTextBody] = useState<string>('');
   const [pageNum, setPageNum] = useState<number>(1);
-  const [scale, setScale] = useState<number>(1.05);
+  const [scale, setScale] = useState<number>(1.0);
+  const [fitMode, setFitMode] = useState<PdfFitMode>('fit-width');
+  const [effectiveScale, setEffectiveScale] = useState<number>(1.0);
   const [textZoom, setTextZoom] = useState<number>(1);
   const [importing, setImporting] = useState(false);
   const [focusStickyId, setFocusStickyId] = useState<string | null>(null);
 
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const pdfDocRef = useRef<PDFDocumentProxy | null>(null);
+
+  useEffect(() => {
+    return () => {
+      try {
+        pdfDocRef.current?.destroy?.();
+      } catch {
+        // Ignore cleanup failure
+      }
+      pdfDocRef.current = null;
+    };
+  }, []);
 
   const loadList = async (preferId?: string) => {
     const all = await dbAll<BookItem>('books');
@@ -108,6 +128,12 @@ export const InlineTextbookPane: React.FC<InlineTextbookPaneProps> = ({
       return;
     }
     let cancelled = false;
+    try {
+      pdfDocRef.current?.destroy?.();
+    } catch {
+      // Ignore cleanup
+    }
+    pdfDocRef.current = null;
     (async () => {
       const rec = await dbGet<BlobRecord>('blobs', activeBook.id);
       if (cancelled || !rec) return;
@@ -119,9 +145,18 @@ export const InlineTextbookPane: React.FC<InlineTextbookPaneProps> = ({
         }
         try {
           const doc = await loadPdfDocument(bytes);
-          if (cancelled) return;
+          if (cancelled) {
+            try {
+              await doc.destroy();
+            } catch {
+              // Ignore stale cleanup
+            }
+            return;
+          }
+          pdfDocRef.current = doc;
           setPdfDoc(doc);
           setTextBody('');
+          setFitMode('fit-width');
           setPageNum(Math.min(Math.max(1, activeBook.lastPage || 1), doc.numPages));
         } catch {
           onToast('Could not render PDF in side pane');
@@ -194,7 +229,7 @@ export const InlineTextbookPane: React.FC<InlineTextbookPaneProps> = ({
     );
     setFocusStickyId(created.id);
     await handleSaveStickyNotes([...existing, created]);
-    onToast('Pasted small sticky note on textbook page');
+    onToast('Pasted sticky note — write with your stylus or tap Aa to type');
   };
 
   const toggleBookmark = async (targetPage = pageNum) => {
@@ -240,22 +275,31 @@ export const InlineTextbookPane: React.FC<InlineTextbookPaneProps> = ({
       const autoSubj = guessSubjectIdFromTitle(title, subjects) || subject.id;
 
       if (isPdf) {
+        if (file.size > MAX_OFFLINE_IMPORT_BYTES) {
+          throw new Error('PDF exceeds 32 MB limit for 3 GB RAM tablets');
+        }
         const bytes = await readFileAsBytes(file);
-        const storedBuffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+        const storedBuffer = toExactArrayBuffer(bytes);
         const doc = await loadPdfDocument(bytes);
-        const pageTexts = await extractPdfTextPages(doc, 250);
+        const pageTexts = await extractPdfTextPages(doc, getSafePdfIndexLimit(bytes.byteLength));
+        const totalPages = doc.numPages;
+        try {
+          await doc.destroy();
+        } catch {
+          // Ignore PDF cleanup
+        }
         const book: BookItem = {
           id,
           kind: 'textbook',
           subjectId: autoSubj,
           title,
           format: 'pdf',
-          totalPages: doc.numPages,
+          totalPages,
           lastPage: 1,
           size: file.size || bytes.byteLength,
           addedAt: Date.now(),
           pageTexts,
-          extractedText: pageTexts.join('\n').slice(0, 300000),
+          extractedText: pageTexts.join('\n').slice(0, MAX_EXTRACTED_TEXT_CHARS),
           bookmarks: [],
           annotations: {},
         };
@@ -263,7 +307,7 @@ export const InlineTextbookPane: React.FC<InlineTextbookPaneProps> = ({
         await dbPut('blobs', { id, data: storedBuffer, mimeType: 'application/pdf' } as BlobRecord);
         await loadList(id);
         onDataChange();
-        onToast(`Imported ${title} (${doc.numPages} pages)`);
+        onToast(`Imported ${title} (${totalPages} pages)`);
       } else {
         const text = await readFileAsText(file);
         const book: BookItem = {
@@ -277,7 +321,7 @@ export const InlineTextbookPane: React.FC<InlineTextbookPaneProps> = ({
           size: file.size || text.length,
           addedAt: Date.now(),
           pageTexts: [text],
-          extractedText: text.slice(0, 300000),
+          extractedText: text.slice(0, MAX_EXTRACTED_TEXT_CHARS),
           annotations: {},
         };
         await dbPut('books', book);
@@ -286,8 +330,8 @@ export const InlineTextbookPane: React.FC<InlineTextbookPaneProps> = ({
         onDataChange();
         onToast(`Imported ${title}`);
       }
-    } catch {
-      onToast('Could not import textbook');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Could not import textbook');
     } finally {
       setImporting(false);
       if (fileRef.current) fileRef.current.value = '';
@@ -380,7 +424,11 @@ export const InlineTextbookPane: React.FC<InlineTextbookPaneProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => setScale((s) => Math.max(0.55, +(s - 0.15).toFixed(2)))}
+                onClick={() => {
+                  const next = Math.max(0.35, +((effectiveScale || scale) - 0.15).toFixed(2));
+                  setFitMode('custom');
+                  setScale(next);
+                }}
                 aria-label="Zoom out PDF"
                 className="ml-1 flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg bg-white text-[#1d2b3a] shadow-xs"
               >
@@ -388,19 +436,47 @@ export const InlineTextbookPane: React.FC<InlineTextbookPaneProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => setScale(1)}
+                onClick={() => setFitMode('fit-width')}
                 className="min-h-[36px] px-1 text-xs font-medium text-[#1d2b3a] tabular-nums"
-                title="Reset PDF zoom"
+                title="Reset PDF to fit width"
               >
-                {Math.round(scale * 100)}%
+                {Math.round((effectiveScale || scale) * 100)}%
               </button>
               <button
                 type="button"
-                onClick={() => setScale((s) => Math.min(3.0, +(s + 0.15).toFixed(2)))}
+                onClick={() => {
+                  const next = Math.min(3.0, +((effectiveScale || scale) + 0.15).toFixed(2));
+                  setFitMode('custom');
+                  setScale(next);
+                }}
                 aria-label="Zoom in PDF"
                 className="flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg bg-white text-[#1d2b3a] shadow-xs"
               >
                 <ZoomIn className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setFitMode('fit-width')}
+                title="Fit PDF to pane width"
+                className={`min-h-[36px] rounded-lg px-2 text-[11px] font-semibold whitespace-nowrap shadow-xs ${
+                  fitMode === 'fit-width'
+                    ? 'bg-[#1d6f6f] text-white'
+                    : 'bg-white text-[#1d2b3a]'
+                }`}
+              >
+                Fit W
+              </button>
+              <button
+                type="button"
+                onClick={() => setFitMode('fit-page')}
+                title="Fit entire PDF page"
+                className={`min-h-[36px] rounded-lg px-2 text-[11px] font-semibold whitespace-nowrap shadow-xs ${
+                  fitMode === 'fit-page'
+                    ? 'bg-[#1d6f6f] text-white'
+                    : 'bg-white text-[#1d2b3a]'
+                }`}
+              >
+                Fit P
               </button>
               <button
                 type="button"
@@ -505,15 +581,19 @@ export const InlineTextbookPane: React.FC<InlineTextbookPaneProps> = ({
           pdfDoc={pdfDoc}
           pageNum={pageNum}
           scale={scale}
+          fitMode={fitMode}
           strokes={currentAnnotations}
           stickyNotes={currentStickyNotes}
           fingerDraw={fingerDraw}
+          viewportClassName="h-[calc(100vh-16rem)] min-h-[420px] max-h-[78vh]"
           externalTool={externalTool}
           externalColor={externalColor}
           externalWidth={externalWidth}
           focusStickyId={focusStickyId}
           onInteract={onInteract}
           onChangeScale={setScale}
+          onChangeFitMode={setFitMode}
+          onEffectiveScaleChange={setEffectiveScale}
           onChangeStrokes={handleSaveAnnotations}
           onChangeStickyNotes={handleSaveStickyNotes}
           onToast={onToast}

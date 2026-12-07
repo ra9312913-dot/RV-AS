@@ -1,15 +1,22 @@
 import React, { useState } from 'react';
 import {
+  Atom,
   BookOpen,
   BookText,
   Bot,
+  CalendarDays,
+  ClipboardCheck,
   Clock,
   Code2,
+  Compass,
+  Cpu,
   FlaskConical,
   LineChart,
+  Microscope,
   PenTool,
   Search,
   Settings as SettingsIcon,
+  TestTube2,
 } from 'lucide-react';
 import type { AppSettings, RouteEntry, Subject } from '../types';
 import { ScratchPadModal, type ScratchSubjectId } from '../components/ScratchPadModal';
@@ -98,6 +105,41 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       route: { name: 'practicals', title: 'Practical Records' },
     },
     {
+      key: 'chemlab',
+      tileClass: 'slate-t11',
+      label: 'Chemistry Lab',
+      icon: <TestTube2 className="h-[28px] w-[28px]" />,
+      route: { name: 'chemlab', title: 'Virtual Chemistry Lab' },
+    },
+    {
+      key: 'atoms',
+      tileClass: 'slate-t12',
+      label: 'Atoms & Nuclei',
+      icon: <Atom className="h-[28px] w-[28px]" />,
+      route: { name: 'atoms', title: 'Physics: Atoms & Nuclei' },
+    },
+    {
+      key: 'robotics',
+      tileClass: 'slate-t14',
+      label: 'Robotics Lab',
+      icon: <Cpu className="h-[28px] w-[28px]" />,
+      route: { name: 'robotics', title: 'Robotics Lab' },
+    },
+    {
+      key: 'biolab',
+      tileClass: 'slate-t17',
+      label: 'Biology Lab',
+      icon: <Microscope className="h-[28px] w-[28px]" />,
+      route: { name: 'biolab', title: 'Biology Lab' },
+    },
+    {
+      key: 'oldmaps',
+      tileClass: 'slate-t15',
+      label: 'India Old Maps',
+      icon: <Compass className="h-[28px] w-[28px]" />,
+      route: { name: 'oldmaps', title: 'Old Maps India' },
+    },
+    {
       key: 'search',
       tileClass: 'slate-t7',
       label: 'Search',
@@ -112,8 +154,22 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       route: { name: 'study', title: 'Study Tools' },
     },
     {
-      key: 'settings',
+      key: 'timetable',
+      tileClass: 'slate-t13',
+      label: 'Daily Timetable',
+      icon: <CalendarDays className="h-[28px] w-[28px]" />,
+      route: { name: 'timetable', title: 'Daily Timetable' },
+    },
+    {
+      key: 'testgen',
       tileClass: 'slate-t9',
+      label: 'Test Generator',
+      icon: <ClipboardCheck className="h-[28px] w-[28px]" />,
+      route: { name: 'testgen', title: 'Test Generator' },
+    },
+    {
+      key: 'settings',
+      tileClass: 'slate-t10',
       label: 'Settings',
       icon: <SettingsIcon className="h-[28px] w-[28px]" />,
       route: { name: 'settings', title: 'Settings' },

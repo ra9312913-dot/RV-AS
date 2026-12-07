@@ -210,6 +210,16 @@ export const StylusCanvas: React.FC<StylusCanvasProps> = ({
     compositeCanvas(null);
   }, [strokes, paper, compositeCanvas]);
 
+  useEffect(() => {
+    return () => {
+      if (inkLayerRef.current) {
+        inkLayerRef.current.width = 0;
+        inkLayerRef.current.height = 0;
+        inkLayerRef.current = null;
+      }
+    };
+  }, []);
+
   const toLogicalPoint = useCallback(
     (clientX: number, clientY: number, pressure: number): StrokePoint => {
       const canvas = canvasRef.current!;
@@ -679,14 +689,14 @@ export const StylusCanvas: React.FC<StylusCanvasProps> = ({
             <div className="mx-1 h-7 w-px bg-[#d5dde2]" />
 
             {tool !== 'eraser' && (
-              <div className="flex items-center gap-1.5 px-1">
+              <div className="flex items-center gap-2 px-1">
                 {activeColors.map((c) => (
                   <button
                     key={c}
                     type="button"
                     aria-label={`Select color ${c}`}
                     onClick={() => (tool === 'highlighter' ? setHiColor(c) : setPenColor(c))}
-                    className={`h-9 w-9 rounded-full border-2 transition ${
+                    className={`h-10 w-10 rounded-full border-2 transition ${
                       currentColor === c
                         ? 'scale-110 border-[#1d2b3a] ring-2 ring-[#2b6c8f]/40'
                         : 'border-white shadow-sm'
@@ -697,7 +707,7 @@ export const StylusCanvas: React.FC<StylusCanvasProps> = ({
               </div>
             )}
 
-            <div className="flex items-center gap-1 px-1">
+            <div className="flex items-center gap-1.5 px-1">
               {[
                 { label: 'Fine', val: 2.5 },
                 { label: 'Med', val: 4.5 },
@@ -707,7 +717,7 @@ export const StylusCanvas: React.FC<StylusCanvasProps> = ({
                   key={sz.label}
                   type="button"
                   onClick={() => setLocalWidth(sz.val)}
-                  className={`min-h-[40px] rounded-lg px-2.5 text-xs font-medium ${
+                  className={`min-h-[44px] rounded-xl px-3 text-xs font-semibold ${
                     width === sz.val ? 'bg-[#2b6c8f] text-white' : 'bg-[#f1f5f8] text-[#4a5c6b]'
                   }`}
                 >
@@ -717,7 +727,7 @@ export const StylusCanvas: React.FC<StylusCanvasProps> = ({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={handleUndo}
@@ -753,7 +763,7 @@ export const StylusCanvas: React.FC<StylusCanvasProps> = ({
             <button
               type="button"
               onClick={onToggleFingerDraw}
-              className={`flex min-h-[44px] items-center gap-1.5 rounded-xl px-3 text-xs font-medium transition ${
+              className={`flex min-h-[44px] items-center gap-1.5 rounded-xl px-3.5 text-xs font-semibold transition ${
                 fingerDraw
                   ? 'border border-[#9fd0e3] bg-[#e6f3f8] text-[#1d5e7a]'
                   : 'bg-[#1d2b3a] text-white'
@@ -768,14 +778,14 @@ export const StylusCanvas: React.FC<StylusCanvasProps> = ({
                 type="button"
                 onClick={() => setZoom((z) => Math.max(0.75, +(z - 0.25).toFixed(2)))}
                 aria-label="Zoom out notes"
-                className="flex min-h-[40px] min-w-[38px] items-center justify-center rounded-lg text-[#1d2b3a]"
+                className="flex min-h-[44px] min-w-[40px] items-center justify-center rounded-lg text-[#1d2b3a]"
               >
                 <ZoomOut className="h-4 w-4" />
               </button>
               <button
                 type="button"
                 onClick={() => setZoom(1)}
-                className="min-h-[40px] px-1.5 text-xs font-medium text-[#1d2b3a] tabular-nums"
+                className="min-h-[44px] px-1.5 text-xs font-semibold text-[#1d2b3a] tabular-nums"
               >
                 {Math.round(zoom * 100)}%
               </button>
@@ -783,7 +793,7 @@ export const StylusCanvas: React.FC<StylusCanvasProps> = ({
                 type="button"
                 onClick={() => setZoom((z) => Math.min(3, +(z + 0.25).toFixed(2)))}
                 aria-label="Zoom in notes"
-                className="flex min-h-[40px] min-w-[38px] items-center justify-center rounded-lg text-[#1d2b3a]"
+                className="flex min-h-[44px] min-w-[40px] items-center justify-center rounded-lg text-[#1d2b3a]"
               >
                 <ZoomIn className="h-4 w-4" />
               </button>

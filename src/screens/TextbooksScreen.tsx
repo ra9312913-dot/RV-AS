@@ -12,6 +12,7 @@ import {
   Bookmark,
   BookmarkCheck,
   BookOpen,
+  Bluetooth,
   Bot,
   ChevronLeft,
   ChevronRight,
@@ -19,6 +20,7 @@ import {
   Plus,
   StickyNote as StickyIcon,
   Trash2,
+  Usb,
   X,
   ZoomIn,
   ZoomOut,
@@ -33,9 +35,17 @@ import type {
 } from '../types';
 import { dbAll, dbDel, dbGet, dbPut, fmtBytes, guessSubjectIdFromTitle, uid } from '../db/studyDb';
 import { ConfirmModal } from '../components/PinModal';
-import { AnnotatablePdfCanvas } from '../components/AnnotatablePdfCanvas';
+import { AnnotatablePdfCanvas, type PdfFitMode } from '../components/AnnotatablePdfCanvas';
 import { AnnotatableTextCanvas } from '../components/AnnotatableTextCanvas';
 import { createStickyNote, getStickyTheme } from '../components/TextbookStickyOverlay';
+import { UsbImportModal } from '../components/UsbImportModal';
+import { BluetoothImportModal } from '../components/BluetoothImportModal';
+import {
+  getSafePdfIndexLimit,
+  MAX_EXTRACTED_TEXT_CHARS,
+  MAX_OFFLINE_IMPORT_BYTES,
+  toExactArrayBuffer,
+} from '../utils/deviceMemory';
 
 interface TextbooksScreenProps {
   settings: AppSettings;
@@ -65,7 +75,9 @@ export const TextbooksScreen: React.FC<TextbooksScreenProps> = ({
   const [pdfLoading, setPdfLoading] = useState(false);
   const [pdfError, setPdfError] = useState<string | null>(null);
   const [pageNum, setPageNum] = useState<number>(1);
-  const [scale, setScale] = useState<number>(1.3);
+  const [scale, setScale] = useState<number>(1.0);
+  const [fitMode, setFitMode] = useState<PdfFitMode>('fit-width');
+  const [effectiveScale, setEffectiveScale] = useState<number>(1.0);
   const [importing, setImporting] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<BookItem | null>(null);
   const [showBookmarks, setShowBookmarks] = useState(false);
@@ -75,8 +87,11 @@ export const TextbooksScreen: React.FC<TextbooksScreenProps> = ({
   const [jumpInput, setJumpInput] = useState('');
   const [editingBookmarkLabel, setEditingBookmarkLabel] = useState<number | null>(null);
   const [bookmarkLabelDraft, setBookmarkLabelDraft] = useState('');
+  const [usbOpen, setUsbOpen] = useState(false);
+  const [btOpen, setBtOpen] = useState(false);
   const fileRef = useRef<HTMLInputElement | null>(null);
   const openSeqRef = useRef(0);
+  const pdfDocRef = useRef<PDFDocumentProxy | null>(null);
 
   const loadBooks = async () => {
     const all = await dbAll<BookItem>('books');
@@ -97,8 +112,25 @@ export const TextbooksScreen: React.FC<TextbooksScreenProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialBookId, initialPage]);
 
+  useEffect(() => {
+    return () => {
+      try {
+        pdfDocRef.current?.destroy?.();
+      } catch {
+        // Ignore cleanup failure
+      }
+      pdfDocRef.current = null;
+    };
+  }, []);
+
   const openBook = async (book: BookItem, jumpToPage?: number) => {
     const seq = ++openSeqRef.current;
+    try {
+      await pdfDocRef.current?.destroy?.();
+    } catch {
+      // Ignore cleanup failure
+    }
+    pdfDocRef.current = null;
     setPdfDoc(null);
     setPdfError(null);
     setTextContent('');
@@ -114,8 +146,17 @@ export const TextbooksScreen: React.FC<TextbooksScreenProps> = ({
           throw new Error('Stored PDF data is missing or empty.');
         }
         const doc = await loadPdfDocument(bytes);
-        if (seq !== openSeqRef.current) return;
+        if (seq !== openSeqRef.current) {
+          try {
+            await doc.destroy();
+          } catch {
+            // Ignore stale cleanup
+          }
+          return;
+        }
+        pdfDocRef.current = doc;
         setPdfDoc(doc);
+        setFitMode('fit-width');
         const target = jumpToPage || book.lastPage || 1;
         setPageNum(Math.min(Math.max(1, target), doc.numPages));
       } catch (err) {
@@ -194,7 +235,7 @@ export const TextbooksScreen: React.FC<TextbooksScreenProps> = ({
     );
     setFocusStickyId(created.id);
     await handleSaveStickyNotes([...existing, created], pageNum);
-    onToast('Pasted small sticky note on this page');
+    onToast('Pasted sticky note — write with your stylus or tap Aa to type');
   };
 
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -209,29 +250,37 @@ export const TextbooksScreen: React.FC<TextbooksScreenProps> = ({
       const guessedSubject = guessSubjectIdFromTitle(title, settings.subjects);
 
       if (isPdf) {
+        if (file.size > MAX_OFFLINE_IMPORT_BYTES) {
+          throw new Error('PDF exceeds 32 MB limit for 3 GB RAM tablets');
+        }
         const bytes = await readFileAsBytes(file);
-        const storedBuffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+        const storedBuffer = toExactArrayBuffer(bytes);
         const doc = await loadPdfDocument(bytes);
-        // Extract text per page (up to 250 pages) so Novi AI can answer & cite exact page numbers
-        const pageTexts = await extractPdfTextPages(doc, 250);
+        const pageTexts = await extractPdfTextPages(doc, getSafePdfIndexLimit(bytes.byteLength));
+        const totalPages = doc.numPages;
+        try {
+          await doc.destroy();
+        } catch {
+          // Ignore PDF cleanup failure
+        }
         const book: BookItem = {
           id,
           kind: 'textbook',
           subjectId: guessedSubject,
           title,
           format: 'pdf',
-          totalPages: doc.numPages,
+          totalPages,
           lastPage: 1,
           size: file.size || bytes.byteLength,
           addedAt: Date.now(),
           pageTexts,
-          extractedText: pageTexts.join('\n').slice(0, 300000),
+          extractedText: pageTexts.join('\n').slice(0, MAX_EXTRACTED_TEXT_CHARS),
           bookmarks: [],
         };
         await dbPut('books', book);
         await dbPut('blobs', { id, data: storedBuffer, mimeType: 'application/pdf' } as BlobRecord);
         setBooks((prev) => [book, ...prev]);
-        onToast(`Imported PDF (${doc.numPages} pages indexed for Novi AI)`);
+        onToast(`Imported PDF (${totalPages} pages indexed for Novi AI)`);
       } else {
         const text = await readFileAsText(file);
         const book: BookItem = {
@@ -245,7 +294,7 @@ export const TextbooksScreen: React.FC<TextbooksScreenProps> = ({
           size: file.size || text.length,
           addedAt: Date.now(),
           pageTexts: [text],
-          extractedText: text.slice(0, 300000),
+          extractedText: text.slice(0, MAX_EXTRACTED_TEXT_CHARS),
         };
         await dbPut('books', book);
         await dbPut('blobs', { id, data: text, mimeType: 'text/plain' } as BlobRecord);
@@ -330,7 +379,7 @@ export const TextbooksScreen: React.FC<TextbooksScreenProps> = ({
       .sort((a, b) => a.page - b.page || b.note.updatedAt - a.note.updatedAt);
 
     return (
-      <div className="mx-auto max-w-5xl space-y-3 pb-8">
+      <div className="mx-auto max-w-7xl space-y-2.5 pb-6">
         <div className="slate-card flex flex-wrap items-center justify-between gap-2 p-3">
           <div className="flex items-center gap-2">
             <button
@@ -380,30 +429,89 @@ export const TextbooksScreen: React.FC<TextbooksScreenProps> = ({
               </>
             )}
 
-            <button
-              type="button"
-              onClick={() => setScale((s) => Math.max(0.55, +(s - 0.15).toFixed(2)))}
-              aria-label="Zoom out"
-              className="slate-btn flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl"
-            >
-              <ZoomOut className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setScale(activeBook.format === 'pdf' ? 1.2 : 1)}
-              className="min-h-[44px] px-2 text-xs font-medium text-[var(--ink)] tabular-nums"
-              title="Reset zoom"
-            >
-              {Math.round(scale * 100)}%
-            </button>
-            <button
-              type="button"
-              onClick={() => setScale((s) => Math.min(3.0, +(s + 0.15).toFixed(2)))}
-              aria-label="Zoom in"
-              className="slate-btn flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl"
-            >
-              <ZoomIn className="h-4 w-4" />
-            </button>
+            {pdfDoc ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = Math.max(0.35, +((effectiveScale || scale) - 0.15).toFixed(2));
+                    setFitMode('custom');
+                    setScale(next);
+                  }}
+                  aria-label="Zoom out"
+                  className="slate-btn flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl"
+                >
+                  <ZoomOut className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFitMode('fit-width')}
+                  className="min-h-[44px] px-2 text-xs font-medium text-[var(--ink)] tabular-nums"
+                  title="Reset to Fit Width"
+                >
+                  {Math.round((effectiveScale || scale) * 100)}%
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = Math.min(3.0, +((effectiveScale || scale) + 0.15).toFixed(2));
+                    setFitMode('custom');
+                    setScale(next);
+                  }}
+                  aria-label="Zoom in"
+                  className="slate-btn flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl"
+                >
+                  <ZoomIn className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFitMode('fit-width')}
+                  className={`min-h-[44px] rounded-xl px-3 text-xs font-medium whitespace-nowrap shrink-0 transition ${
+                    fitMode === 'fit-width' ? 'slate-btn-inv' : 'slate-btn'
+                  }`}
+                  title="Fit PDF to screen width"
+                >
+                  Fit Width
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFitMode('fit-page')}
+                  className={`min-h-[44px] rounded-xl px-3 text-xs font-medium whitespace-nowrap shrink-0 transition ${
+                    fitMode === 'fit-page' ? 'slate-btn-inv' : 'slate-btn'
+                  }`}
+                  title="Fit whole PDF page on screen"
+                >
+                  Fit Page
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setScale((s) => Math.max(0.55, +(s - 0.15).toFixed(2)))}
+                  aria-label="Zoom out"
+                  className="slate-btn flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl"
+                >
+                  <ZoomOut className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setScale(1)}
+                  className="min-h-[44px] px-2 text-xs font-medium text-[var(--ink)] tabular-nums"
+                  title="Reset zoom"
+                >
+                  {Math.round(scale * 100)}%
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setScale((s) => Math.min(2.2, +(s + 0.15).toFixed(2)))}
+                  aria-label="Zoom in"
+                  className="slate-btn flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl"
+                >
+                  <ZoomIn className="h-4 w-4" />
+                </button>
+              </>
+            )}
 
             <button
               type="button"
@@ -548,7 +656,13 @@ export const TextbooksScreen: React.FC<TextbooksScreenProps> = ({
                         </button>
                       </div>
                       <p className="line-clamp-3 text-xs leading-snug text-[#292524]">
-                        {note.text.trim() || 'Empty sticky note — tap Page link to edit'}
+                        {note.text.trim()
+                          ? note.text.trim()
+                          : note.strokes && note.strokes.length > 0
+                          ? `Handwritten sticky note (${note.strokes.length} ${
+                              note.strokes.length === 1 ? 'stroke' : 'strokes'
+                            }) — tap Page link to view`
+                          : 'Empty sticky note — tap Page link to write or type'}
                       </p>
                     </div>
                   );
@@ -703,16 +817,20 @@ export const TextbooksScreen: React.FC<TextbooksScreenProps> = ({
               </button>
             </div>
           ) : pdfDoc ? (
-            <div className="slate-card p-3">
+            <div className="slate-card p-2 sm:p-3">
               <AnnotatablePdfCanvas
                 pdfDoc={pdfDoc}
                 pageNum={pageNum}
                 scale={scale}
+                fitMode={fitMode}
                 strokes={activeBook.annotations?.[pageNum] || []}
                 stickyNotes={activeBook.stickyNotes?.[pageNum] || []}
                 fingerDraw={!!settings.fingerDraw}
+                viewportClassName="h-[calc(100vh-13.5rem)] min-h-[440px] max-h-[82vh]"
                 onToggleFingerDraw={onToggleFingerDraw}
                 onChangeScale={setScale}
+                onChangeFitMode={setFitMode}
+                onEffectiveScaleChange={setEffectiveScale}
                 onChangeStrokes={handleSaveAnnotations}
                 onChangeStickyNotes={(next) => handleSaveStickyNotes(next, pageNum)}
                 focusStickyId={focusStickyId}
@@ -761,7 +879,7 @@ export const TextbooksScreen: React.FC<TextbooksScreenProps> = ({
               Open any textbook to highlight, annotate with stylus or pen, and paste small sticky notes offline.
             </p>
           </div>
-          <div>
+          <div className="flex flex-wrap items-center gap-2">
             <input
               ref={fileRef}
               type="file"
@@ -777,6 +895,24 @@ export const TextbooksScreen: React.FC<TextbooksScreenProps> = ({
             >
               <FileUp className="h-5 w-5" />
               {importing ? 'Importing...' : 'Import PDF / Guide'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setUsbOpen(true)}
+              className="slate-btn flex min-h-[46px] items-center gap-2 rounded-xl px-4 text-base font-medium whitespace-nowrap shrink-0"
+              title="Browse and import PDF/TXT textbooks directly from a plugged-in USB drive"
+            >
+              <Usb className="h-5 w-5 text-[var(--or)]" />
+              From USB Drive
+            </button>
+            <button
+              type="button"
+              onClick={() => setBtOpen(true)}
+              className="slate-btn flex min-h-[46px] items-center gap-2 rounded-xl px-4 text-base font-medium whitespace-nowrap shrink-0"
+              title="Receive or import PDF/TXT textbooks directly via Bluetooth"
+            >
+              <Bluetooth className="h-5 w-5 text-[var(--or)]" />
+              Bluetooth
             </button>
           </div>
         </div>
@@ -942,6 +1078,30 @@ export const TextbooksScreen: React.FC<TextbooksScreenProps> = ({
           onCancel={() => setConfirmDelete(null)}
         />
       )}
+
+      <UsbImportModal
+        open={usbOpen}
+        mode="textbooks"
+        subjects={settings.subjects}
+        onClose={() => setUsbOpen(false)}
+        onImportedBook={(book) => {
+          setBooks((prev) => [book, ...prev]);
+          onDataChange();
+        }}
+        onToast={onToast}
+      />
+
+      <BluetoothImportModal
+        open={btOpen}
+        mode="textbooks"
+        subjects={settings.subjects}
+        onClose={() => setBtOpen(false)}
+        onImportedBook={(book) => {
+          setBooks((prev) => [book, ...prev]);
+          onDataChange();
+        }}
+        onToast={onToast}
+      />
     </div>
   );
 };

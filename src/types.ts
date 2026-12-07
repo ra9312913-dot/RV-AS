@@ -10,6 +10,10 @@ export type PaperStyle = 'ruled' | 'grid' | 'dot' | 'axes' | 'isometric' | 'blan
 export interface AppSettings {
   subjects: Subject[];
   pin?: string;
+  appLockEnabled?: boolean;
+  appPasswordHash?: string;
+  fingerprintEnabled?: boolean;
+  biometricCredentialId?: string;
   keepAwake?: boolean;
   fingerDraw?: boolean;
   defaultPaper?: PaperStyle;
@@ -62,6 +66,7 @@ export interface StickyNote {
   x: number; // 0..1000 normalized page x
   y: number; // 0..1000 normalized page y
   text: string;
+  strokes?: Stroke[];
   color: StickyNoteColor;
   collapsed?: boolean;
   updatedAt: number;
@@ -148,10 +153,24 @@ export interface PracticalRecord {
   calculations: string;
   result: string;
   precautions: string;
+  linkedChemLabId?: string;
   sketchStrokes?: Stroke[];
   attachments: PracticalAttachment[];
   createdAt: number;
   updatedAt: number;
+}
+
+export type DayKey = 'mon' | 'tue' | 'wed' | 'thu' | 'fri' | 'sat' | 'sun';
+
+export interface TimetableSlot {
+  id: string;
+  day: DayKey;
+  startTime: string; // HH:MM 24h
+  endTime: string;   // HH:MM 24h
+  subjectId: string; // Subject.id or 'break' | 'revision' | 'lab' | 'other'
+  title: string;
+  notes?: string;
+  completedDates?: string[]; // ['YYYY-MM-DD']
 }
 
 export type ScreenName =
@@ -160,10 +179,18 @@ export type ScreenName =
   | 'textbooks'
   | 'library'
   | 'practicals'
+  | 'chemlab'
+  | 'atoms'
+  | 'biolab'
+  | 'robotics'
+  | 'humanbody'
+  | 'oldmaps'
   | 'graph'
   | 'ai'
   | 'search'
   | 'study'
+  | 'timetable'
+  | 'testgen'
   | 'python'
   | 'settings';
 
@@ -174,4 +201,5 @@ export interface RouteEntry {
   initialId?: string;
   initialPage?: number;
   initialPrompt?: string;
+  linkedPracticalId?: string;
 }

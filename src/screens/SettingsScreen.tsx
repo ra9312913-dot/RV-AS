@@ -1,19 +1,32 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Download, FileArchive, KeyRound, Plus, ShieldCheck, Trash2, Upload } from 'lucide-react';
+import { Cpu, Download, ExternalLink, FileArchive, Fingerprint, KeyRound, Lock, Plus, ShieldCheck, Trash2, Upload } from 'lucide-react';
 import type { AppSettings, PaperStyle, Subject } from '../types';
 import {
   exportFullBackup,
   fmtBytes,
   getStorageInfo,
+  hashPassword,
   hashPin,
   importFullBackup,
   requestPersistStorage,
   uid,
   type FullBackupPayload,
 } from '../db/studyDb';
+import {
+  getBiometricCapabilities,
+  openFingerprintRegistrationApp,
+  type BiometricCapabilities,
+} from '../utils/biometricLock';
 import { ConfirmModal, PinModal } from '../components/PinModal';
+import { OcrEngineModal } from '../components/OcrEngineModal';
+import { ocrCoordinator, type OcrEngineState } from '../ocr/ocrRouter';
 import { downloadFileOffline } from '../utils/nativeBridge';
 import { exportAllNotesAndFlashcardsZip } from '../utils/offlineZipPdf';
+import {
+  getPreferredSmolVariant,
+  setPreferredSmolVariant,
+  type SmolLm2Variant,
+} from '../ai/modelRouter';
 
 const COLORS = ['#0c0c0c', '#ff6b1a', '#2e86ab', '#2a9d8f', '#5b5f97', '#3da35d', '#a23b72', '#c0392b'];
 const ICONS = ['🔭', '🧪', '📐', '🌱', '📖', '✒️', '🌍', '💻', '🎨', '🎵', '📚', '🏛️'];
@@ -31,6 +44,7 @@ interface SettingsScreenProps {
   settings: AppSettings;
   onSaveSettings: (next: AppSettings) => Promise<void>;
   onCancelGate: () => void;
+  onLockNow?: () => void;
   onToast: (msg: string) => void;
   onDataChange: () => void;
 }
@@ -39,6 +53,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   settings,
   onSaveSettings,
   onCancelGate,
+  onLockNow,
   onToast,
   onDataChange,
 }) => {
@@ -57,6 +72,17 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const [removeTarget, setRemoveTarget] = useState<number | null>(null);
   const [exportingZip, setExportingZip] = useState(false);
   const [zipStatus, setZipStatus] = useState('');
+  const [showOcrModal, setShowOcrModal] = useState(false);
+  const [ocrState, setOcrState] = useState<OcrEngineState>(() => ocrCoordinator.getState());
+  const [smolVariant, setSmolVariant] = useState<SmolLm2Variant>(() => getPreferredSmolVariant());
+  const [newAppPw, setNewAppPw] = useState('');
+  const [confirmAppPw, setConfirmAppPw] = useState('');
+  const [bioCap, setBioCap] = useState<BiometricCapabilities>({
+    available: false,
+    enrolled: false,
+    source: 'none',
+    message: 'Checking fingerprint support...',
+  });
   const restoreInputRef = useRef<HTMLInputElement | null>(null);
 
   const refreshStorage = () => {
@@ -70,6 +96,14 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   useEffect(() => {
     setWorkSubjects(settings.subjects);
   }, [settings.subjects]);
+
+  useEffect(() => {
+    return ocrCoordinator.subscribe(setOcrState);
+  }, []);
+
+  useEffect(() => {
+    getBiometricCapabilities().then(setBioCap);
+  }, []);
 
   if (!unlocked && settings.pin) {
     return (
@@ -385,6 +419,82 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         </div>
       </div>
 
+      {/* Offline Handwriting OCR */}
+      <div className="slate-card space-y-3 p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="font-serif-display italic text-2xl text-[var(--ink)]">
+              Offline Handwriting OCR
+            </h2>
+            <p className="mt-1 text-sm text-[var(--mute)]">
+              Configure Android ML Kit Digital Ink, lightweight ONNX neural OCR models, or custom .onnx imports.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowOcrModal(true)}
+            className="slate-btn-inv flex min-h-[44px] items-center gap-2 rounded-xl px-4 text-sm font-semibold whitespace-nowrap shrink-0"
+          >
+            <Cpu className="h-4 w-4 text-[var(--or)]" />
+            Manage OCR Engines
+          </button>
+        </div>
+        <div className="flex flex-wrap gap-2 text-xs text-[var(--mute)]">
+          <span className="rounded-lg border border-[var(--line)] bg-[var(--card2)] px-2.5 py-1">
+            Priority: {ocrState.preference.toUpperCase()}
+          </span>
+          <span className="rounded-lg border border-[var(--line)] bg-[var(--card2)] px-2.5 py-1">
+            Android ML Kit: {ocrState.androidInkDownloaded ? 'Ready Offline' : ocrState.androidBridgeAvailable ? 'Not Downloaded' : 'APK Only'}
+          </span>
+          <span className="rounded-lg border border-[var(--line)] bg-[var(--card2)] px-2.5 py-1">
+            ONNX Models: {ocrState.storedOnnxModels.length} cached
+          </span>
+        </div>
+      </div>
+
+      {/* Offline AI Model Routing */}
+      <div className="slate-card space-y-3 p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="font-serif-display italic text-2xl text-[var(--ink)]">
+              Offline AI Model Routing
+            </h2>
+            <p className="mt-1 text-sm text-[var(--mute)]">
+              Maths &amp; Science route to <strong>SmolLM2</strong> (Hybrid BM25+Vector RAG, 150–250 token sections, 0.34 cutoff). Languages route to the <strong>Regular Model</strong>, and simple definitions skip RAG.
+            </p>
+          </div>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {(['SmolLM2-360M-Instruct', 'SmolLM2-135M-Instruct'] as SmolLm2Variant[]).map((variant) => {
+            const active = smolVariant === variant;
+            return (
+              <button
+                key={variant}
+                type="button"
+                onClick={() => {
+                  setPreferredSmolVariant(variant);
+                  setSmolVariant(variant);
+                  onToast(
+                    variant === 'SmolLM2-135M-Instruct'
+                      ? 'Maths & Science set to SmolLM2-135M (Low RAM)'
+                      : 'Maths & Science set to SmolLM2-360M-Instruct'
+                  );
+                }}
+                className={
+                  active
+                    ? 'slate-btn-inv flex min-h-[42px] items-center gap-2 rounded-xl px-3.5 text-xs font-semibold'
+                    : 'slate-btn flex min-h-[42px] items-center gap-2 rounded-xl px-3.5 text-xs font-semibold'
+                }
+              >
+                {variant === 'SmolLM2-135M-Instruct'
+                  ? 'SmolLM2-135M (Low RAM 3 GB)'
+                  : 'SmolLM2-360M-Instruct (Default)'}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       {/* Storage */}
       <div className="slate-card p-5">
         <h2 className="font-serif-display italic text-2xl text-[var(--ink)]">Storage</h2>
@@ -472,6 +582,157 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         </div>
       </div>
 
+      {/* App Entry Lock & Fingerprint */}
+      <div className="slate-card space-y-4 p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="font-serif-display italic text-2xl text-[var(--ink)]">
+              App Lock &amp; Fingerprint
+            </h2>
+            <p className="mt-1 text-sm text-[var(--mute)]">
+              Require Fingerprint unlock when entering Slate. Automatically redirects to your App Password after 2 failed fingerprint scans.
+            </p>
+          </div>
+          {onLockNow && (
+            <button
+              type="button"
+              onClick={onLockNow}
+              className="slate-btn-inv flex min-h-[42px] items-center gap-2 rounded-xl px-4 text-xs font-semibold whitespace-nowrap shrink-0"
+            >
+              <Lock className="h-3.5 w-3.5 text-[var(--or)]" />
+              Lock App Now
+            </button>
+          )}
+        </div>
+
+        <div className="flex items-center justify-between gap-4 py-1">
+          <span className="text-sm font-medium text-[var(--ink)]">
+            Require lock when entering app
+          </span>
+          <button
+            type="button"
+            onClick={() =>
+              onSaveSettings({
+                ...settings,
+                appLockEnabled: settings.appLockEnabled === false,
+              })
+            }
+            className={`min-h-[40px] min-w-[76px] rounded-full px-4 text-sm font-semibold whitespace-nowrap shrink-0 ${
+              settings.appLockEnabled !== false ? 'slate-btn-or' : 'slate-btn'
+            }`}
+          >
+            {settings.appLockEnabled !== false ? 'On' : 'Off'}
+          </button>
+        </div>
+
+        <div className="flex items-center justify-between gap-4 py-1">
+          <div>
+            <div className="text-sm font-medium text-[var(--ink)]">Fingerprint option on entry</div>
+            <div className="text-xs text-[var(--mute)]">{bioCap.message}</div>
+          </div>
+          <button
+            type="button"
+            onClick={() =>
+              onSaveSettings({
+                ...settings,
+                fingerprintEnabled: settings.fingerprintEnabled === false,
+              })
+            }
+            className={`min-h-[40px] min-w-[76px] rounded-full px-4 text-sm font-semibold whitespace-nowrap shrink-0 ${
+              settings.fingerprintEnabled !== false ? 'slate-btn-or' : 'slate-btn'
+            }`}
+          >
+            {settings.fingerprintEnabled !== false ? 'On' : 'Off'}
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--line)] bg-[var(--card2)] p-3.5">
+          <div className="space-y-0.5">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--ink)]">
+              <Fingerprint className="h-4 w-4 text-[var(--or)]" />
+              <span>Fingerprint registration lives in a separate app</span>
+            </div>
+            <p className="text-xs text-[var(--mute)]">
+              Register your finger in the companion Slate Fingerprint app or device Security settings—Slate opens automatically when touched.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              const res = openFingerprintRegistrationApp();
+              if (!res.launched) {
+                onToast('Launch the separate Slate Fingerprint app or Android Security settings');
+              }
+            }}
+            className="slate-btn flex min-h-[38px] items-center gap-1.5 rounded-xl px-3.5 text-xs font-semibold whitespace-nowrap shrink-0"
+          >
+            <ExternalLink className="h-3.5 w-3.5 text-[var(--or)]" />
+            Open Fingerprint App
+          </button>
+        </div>
+
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            const pw = newAppPw.trim();
+            if (pw.length < 4) {
+              onToast('App password must be at least 4 characters');
+              return;
+            }
+            if (pw !== confirmAppPw.trim()) {
+              onToast('Passwords do not match');
+              return;
+            }
+            const hashed = await hashPassword(pw);
+            await onSaveSettings({
+              ...settings,
+              appLockEnabled: true,
+              appPasswordHash: hashed,
+            });
+            setNewAppPw('');
+            setConfirmAppPw('');
+            onToast('App password saved');
+          }}
+          className="slate-subcard space-y-3 p-4"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-sm font-semibold text-[var(--ink)]">
+              {settings.appPasswordHash ? 'Change App Password' : 'Set App Password (Fallback)'}
+            </span>
+            {settings.appPasswordHash && (
+              <span className="rounded-lg bg-[var(--card)] px-2 py-0.5 text-[11px] font-semibold text-[var(--ok,#15803d)]">
+                Configured
+              </span>
+            )}
+          </div>
+          <div className="grid gap-2.5 sm:grid-cols-2">
+            <input
+              type="password"
+              value={newAppPw}
+              onChange={(e) => setNewAppPw(e.target.value)}
+              placeholder="New password (4+ chars)..."
+              className="slate-input min-h-[42px] px-3 text-sm"
+            />
+            <input
+              type="password"
+              value={confirmAppPw}
+              onChange={(e) => setConfirmAppPw(e.target.value)}
+              placeholder="Confirm password..."
+              className="slate-input min-h-[42px] px-3 text-sm"
+            />
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="submit"
+              className="slate-btn-or flex min-h-[40px] items-center gap-1.5 rounded-xl px-4 text-xs font-semibold"
+            >
+              <KeyRound className="h-3.5 w-3.5" />
+              {settings.appPasswordHash ? 'Update App Password' : 'Save App Password'}
+            </button>
+          </div>
+        </form>
+      </div>
+
       {/* Optional Settings PIN */}
       <div className="slate-card space-y-3 p-5">
         <h2 className="font-serif-display italic text-2xl text-[var(--ink)]">Settings PIN</h2>
@@ -535,6 +796,13 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           }}
         />
       )}
+      <OcrEngineModal
+        open={showOcrModal}
+        fingerDraw={!!settings.fingerDraw}
+        onToggleFingerDraw={() => onSaveSettings({ ...settings, fingerDraw: !settings.fingerDraw })}
+        onClose={() => setShowOcrModal(false)}
+        onToast={onToast}
+      />
     </div>
   );
 };

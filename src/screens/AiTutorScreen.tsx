@@ -4,13 +4,16 @@ import {
   Bot,
   Camera,
   Check,
+  ClipboardCheck,
   Copy,
   Edit3,
+  Lightbulb,
   PenTool,
   RotateCcw,
   Send,
   Sigma,
   Sparkles,
+  Square,
 } from 'lucide-react';
 import type {
   AppSettings,
@@ -21,11 +24,18 @@ import type {
   Stroke,
   Subject,
 } from '../types';
-import { askOfflineAi, type OfflineAiResponse } from '../ai/offlineAi';
+import {
+  askOfflineAi,
+  TUTOR_MODE_PRESETS,
+  type OfflineAiResponse,
+  type TutorMode,
+} from '../ai/offlineAi';
 import { dbAll, dbPut, uid } from '../db/studyDb';
 import { StylusCanvas } from '../components/StylusCanvas';
 import { CameraEquationModal } from '../components/CameraEquationModal';
+import { AiMarkdown } from '../components/AiMarkdown';
 import { recognizeStrokesOffline } from '../ocr/handwritingOcr';
+import { recognizeMathFromFileOrDataUrl } from '../ocr/mathImageOcr';
 
 interface ChatItem {
   id: string;
@@ -33,6 +43,7 @@ interface ChatItem {
   text: string;
   imageUrl?: string;
   details?: OfflineAiResponse;
+  streaming?: boolean;
 }
 
 interface AiTutorScreenProps {
@@ -45,43 +56,18 @@ interface AiTutorScreenProps {
   onDataChange: () => void;
 }
 
-const STARTER_CATEGORIES: Array<{ label: string; prompts: string[] }> = [
-  {
-    label: 'Maths & Calculus',
-    prompts: [
-      'Solve x^2 - 5x + 6 = 0',
-      'What is the derivative of x^3 + 2x?',
-      '2x + y = 5, x - y = 1',
-      'Integrate x^2 from 0 to 3',
-    ],
-  },
-  {
-    label: 'Physics & Chemistry',
-    prompts: [
-      'mass = 5 kg, acceleration = 3 m/s^2 find force',
-      'V = 12 V, R = 4 ohm find current',
-      'Molar mass of H2SO4',
-      'Atomic number of Iron',
-    ],
-  },
-  {
-    label: 'Bio, CS & More',
-    prompts: [
-      'What is photosynthesis?',
-      'Punnett cross Tt x Tt',
-      'Convert 42 decimal to binary',
-      "Explain Newton's second law",
-    ],
-  },
-];
-
 const QUICK_MATH_SYMBOLS = ['^2', '√(', '=', '+', '-', '*', '/', '(', ')', 'π'];
+const TUTOR_MODE_STORAGE_KEY = 'novi_tutor_mode_v1';
 
-const WELCOME_MSG: ChatItem = {
-  id: 'welcome',
-  role: 'ai',
-  text: 'Ask any study question, equation, or numerical problem across any subject—or tap the camera icon to scan an equation from paper. I only read from your Notes and Textbooks offline.',
-};
+function loadSavedTutorMode(): TutorMode {
+  try {
+    const raw = localStorage.getItem(TUTOR_MODE_STORAGE_KEY);
+    if (raw === 'tutor' || raw === 'quizzer' || raw === 'solver') return raw;
+  } catch {
+    // Ignore storage errors
+  }
+  return 'tutor';
+}
 
 export const AiTutorScreen: React.FC<AiTutorScreenProps> = ({
   settings,
@@ -95,6 +81,8 @@ export const AiTutorScreen: React.FC<AiTutorScreenProps> = ({
   const [subjectId, setSubjectId] = useState<string>(initialSubject?.id || 'all');
   const [focusedBookId, setFocusedBookId] = useState<string>('all');
   const [textbooks, setTextbooks] = useState<BookItem[]>([]);
+  const [tutorMode, setTutorMode] = useState<TutorMode>(loadSavedTutorMode);
+
   const [input, setInput] = useState('');
   const [pendingPhotoUrl, setPendingPhotoUrl] = useState<string | null>(null);
   const [showCameraModal, setShowCameraModal] = useState(false);
@@ -103,43 +91,156 @@ export const AiTutorScreen: React.FC<AiTutorScreenProps> = ({
   const [scratchStrokes, setScratchStrokes] = useState<Stroke[]>([]);
   const [scratchPaper, setScratchPaper] = useState<PaperStyle>('grid');
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [messages, setMessages] = useState<ChatItem[]>([WELCOME_MSG]);
+  const [messages, setMessages] = useState<ChatItem[]>([]);
+  const [busy, setBusy] = useState(false);
 
   const threadEndRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const abortCtrlRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
-    dbAll<BookItem>('books').then((all) => {
-      setTextbooks(all.filter((b) => b.kind === 'textbook'));
+    dbAll<BookItem>('books').then((allBooks) => {
+      setTextbooks(allBooks.filter((b) => b.kind === 'textbook'));
     });
   }, []);
 
   useEffect(() => {
-    threadEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [messages.length]);
+    return () => {
+      abortCtrlRef.current?.abort();
+    };
+  }, []);
+
+  const prevMsgCountRef = useRef<number>(messages.length);
+  useEffect(() => {
+    const isNewMessage = messages.length !== prevMsgCountRef.current;
+    prevMsgCountRef.current = messages.length;
+    threadEndRef.current?.scrollIntoView({
+      behavior: isNewMessage ? 'smooth' : 'auto',
+      block: 'end',
+    });
+  }, [messages.length, messages[messages.length - 1]?.text]);
+
+  const stopGeneration = () => {
+    abortCtrlRef.current?.abort();
+  };
 
   const sendQuestion = async (q: string, attachedImageUrl?: string) => {
-    const trimmed = q.trim();
-    if (!trimmed) return;
     const imgToAttach = attachedImageUrl || pendingPhotoUrl || undefined;
+    const trimmed = q.trim();
+    if ((!trimmed && !imgToAttach) || busy) return;
+
+    let effectiveText = trimmed;
+    if (!effectiveText && imgToAttach) {
+      try {
+        const ocr = await recognizeMathFromFileOrDataUrl(imgToAttach);
+        effectiveText = ocr.text.trim();
+      } catch {
+        // Ignore OCR error; handled below
+      }
+    }
+    if (!effectiveText) {
+      effectiveText = 'Could not read text clearly from the scanned photo — try typing or re-scanning clearly.';
+    }
+
     const userMsg: ChatItem = {
       id: uid(),
       role: 'user',
-      text: trimmed,
+      text: trimmed || 'Scanned equation image',
       imageUrl: imgToAttach,
     };
-    setMessages((prev) => [...prev, userMsg]);
+    const replyId = uid();
+    const historySnapshot = messages
+      .filter((m) => !m.streaming && m.text.trim())
+      .map((m) => ({ role: m.role, text: m.text }));
+
+    const ctrl = new AbortController();
+    abortCtrlRef.current = ctrl;
+
+    setMessages((prev) => [
+      ...prev,
+      userMsg,
+      { id: replyId, role: 'ai', text: '', streaming: true },
+    ]);
     setInput('');
     setPendingPhotoUrl(null);
+    setBusy(true);
 
-    const resp = await askOfflineAi(trimmed, subjectId, settings.subjects, focusedBookId);
-    const aiMsg: ChatItem = {
-      id: uid(),
-      role: 'ai',
-      text: resp.answer,
-      details: resp,
-    };
-    setMessages((prev) => [...prev, aiMsg]);
+    try {
+      const resp = await askOfflineAi(
+        effectiveText,
+        subjectId,
+        settings.subjects,
+        focusedBookId,
+        historySnapshot,
+        tutorMode
+      );
+
+      if (ctrl.signal.aborted) {
+        setMessages((prev) => prev.filter((m) => m.id !== replyId));
+        return;
+      }
+
+      const fullText = resp.answer || '';
+      const words = fullText.split(/(\s+)/);
+      const totalTokens = words.length;
+      const chunkSize = Math.max(4, Math.ceil(totalTokens / 16));
+
+      for (let i = chunkSize; i < totalTokens; i += chunkSize) {
+        if (ctrl.signal.aborted) break;
+        const slice = words.slice(0, i).join('');
+        setMessages((prev) =>
+          prev.map((m) => (m.id === replyId ? { ...m, text: slice } : m))
+        );
+        await new Promise<void>((resolve) => {
+          const timer = window.setTimeout(resolve, 18);
+          ctrl.signal.addEventListener(
+            'abort',
+            () => {
+              window.clearTimeout(timer);
+              resolve();
+            },
+            { once: true }
+          );
+        });
+      }
+
+      if (ctrl.signal.aborted) {
+        setMessages((prev) =>
+          prev
+            .map((m) => {
+              if (m.id !== replyId) return m;
+              if (m.text.trim().length >= 12) {
+                return { ...m, details: resp, streaming: false };
+              }
+              return null;
+            })
+            .filter((item): item is ChatItem => item !== null)
+        );
+      } else {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === replyId
+              ? {
+                  ...m,
+                  text: fullText,
+                  details: resp,
+                  streaming: false,
+                }
+              : m
+          )
+        );
+      }
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Unable to generate offline response right now.';
+      onToast(message);
+      setMessages((prev) => prev.filter((m) => m.id !== replyId));
+    } finally {
+      if (abortCtrlRef.current === ctrl) {
+        abortCtrlRef.current = null;
+      }
+      setBusy(false);
+    }
   };
 
   useEffect(() => {
@@ -207,11 +308,12 @@ export const AiTutorScreen: React.FC<AiTutorScreenProps> = ({
     onToast('Saved to Study Tools flashcards');
   };
 
-  const isEmptyState = messages.length <= 1;
+  const isEmptyState = messages.length === 0;
+  const activeSubtitle = 'Offline AI Mode · Notebooks, Textbooks & Flashcards';
 
   return (
     <div className="mx-auto flex h-full max-w-3xl flex-col gap-3 pb-2">
-      {/* Compact, Calm Top Context Bar */}
+      {/* Compact Top Context Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
         <div className="flex items-center gap-2.5">
           <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--line)] bg-[var(--inv)] text-[var(--or)]">
@@ -221,16 +323,39 @@ export const AiTutorScreen: React.FC<AiTutorScreenProps> = ({
             <h2 className="font-serif-display text-xl italic leading-none text-[var(--ink)]">
               Novi AI
             </h2>
-            <p className="mt-0.5 text-xs text-[var(--mute)]">Offline Tutor</p>
+            <p className="mt-0.5 max-w-[260px] truncate text-xs text-[var(--mute)] sm:max-w-xs">
+              {activeSubtitle}
+            </p>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <select
+            aria-label="Tutor mode"
+            value={tutorMode}
+            onChange={(e) => {
+              const mode = e.target.value as TutorMode;
+              setTutorMode(mode);
+              try {
+                localStorage.setItem(TUTOR_MODE_STORAGE_KEY, mode);
+              } catch {
+                // Ignore storage errors
+              }
+            }}
+            className="slate-input min-h-[38px] max-w-[140px] bg-[var(--card)] px-2.5 text-xs font-medium text-[var(--ink)]"
+          >
+            {TUTOR_MODE_PRESETS.map((mode) => (
+              <option key={mode.id} value={mode.id}>
+                {mode.name}
+              </option>
+            ))}
+          </select>
+
           <select
             aria-label="Subject filter"
             value={subjectId}
             onChange={(e) => setSubjectId(e.target.value)}
-            className="slate-input min-h-[38px] max-w-[150px] bg-[var(--card)] px-2.5 text-xs font-medium text-[var(--ink)]"
+            className="slate-input min-h-[38px] max-w-[140px] bg-[var(--card)] px-2.5 text-xs font-medium text-[var(--ink)]"
           >
             <option value="all">All Subjects</option>
             {settings.subjects.map((s) => (
@@ -245,7 +370,7 @@ export const AiTutorScreen: React.FC<AiTutorScreenProps> = ({
               aria-label="Textbook source filter"
               value={focusedBookId}
               onChange={(e) => setFocusedBookId(e.target.value)}
-              className="slate-input min-h-[38px] max-w-[165px] bg-[var(--card)] px-2.5 text-xs font-medium text-[var(--ink)]"
+              className="slate-input min-h-[38px] max-w-[155px] bg-[var(--card)] px-2.5 text-xs font-medium text-[var(--ink)]"
             >
               <option value="all">All Textbooks ({textbooks.length})</option>
               {textbooks.map((b) => (
@@ -255,6 +380,15 @@ export const AiTutorScreen: React.FC<AiTutorScreenProps> = ({
               ))}
             </select>
           )}
+
+          <button
+            type="button"
+            onClick={() => onNavigate({ name: 'testgen', title: 'Test Generator' })}
+            className="slate-btn flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl px-3 text-xs font-medium whitespace-nowrap"
+          >
+            <ClipboardCheck className="h-3.5 w-3.5 text-[var(--or)]" />
+            Tests
+          </button>
 
           <button
             type="button"
@@ -270,10 +404,13 @@ export const AiTutorScreen: React.FC<AiTutorScreenProps> = ({
           {!isEmptyState && (
             <button
               type="button"
-              onClick={() => setMessages([WELCOME_MSG])}
+              disabled={busy}
+              onClick={() => {
+                setMessages([]);
+              }}
               aria-label="New conversation"
               title="Clear conversation"
-              className="slate-btn flex min-h-[38px] min-w-[38px] items-center justify-center rounded-xl text-[var(--mute)]"
+              className="slate-btn flex min-h-[38px] min-w-[38px] items-center justify-center rounded-xl text-[var(--mute)] disabled:opacity-50"
             >
               <RotateCcw className="h-3.5 w-3.5" />
             </button>
@@ -307,7 +444,11 @@ export const AiTutorScreen: React.FC<AiTutorScreenProps> = ({
       )}
 
       {/* Calm Conversation Stream */}
-      <div className="slate-card flex-1 space-y-4 overflow-y-auto p-4 sm:p-6">
+      <div
+        className={`slate-card flex-1 min-h-0 space-y-4 overflow-y-auto p-4 sm:p-6 ${
+          showScratchpad ? 'min-h-[220px]' : ''
+        }`}
+      >
         {messages.map((m) => (
           <div
             key={m.id}
@@ -330,7 +471,23 @@ export const AiTutorScreen: React.FC<AiTutorScreenProps> = ({
                 </div>
               )}
 
-              <div className="whitespace-pre-wrap">{m.text}</div>
+              {m.role === 'ai' ? (
+                m.text ? (
+                  <AiMarkdown text={m.text} />
+                ) : (
+                  <div className="text-sm text-[var(--mute)]">
+                    Reasoning offline in AI Mode...
+                  </div>
+                )
+              ) : (
+                <div className="whitespace-pre-wrap">{m.text}</div>
+              )}
+
+              {m.role === 'ai' && !m.streaming && m.details?.engineLabel && (
+                <div className="mt-1.5 text-[11px] text-[var(--mute)] tabular-nums">
+                  {m.details.engineLabel}
+                </div>
+              )}
 
               {m.role === 'user' && (
                 <div className="mt-1.5 flex justify-end">
@@ -348,21 +505,36 @@ export const AiTutorScreen: React.FC<AiTutorScreenProps> = ({
                 </div>
               )}
 
+              {m.details?.intuition && (
+                <div className="mt-3 flex items-start gap-2 rounded-xl border border-[var(--or)]/35 bg-[var(--or-soft)] px-3.5 py-2.5 text-sm text-[var(--ink)]">
+                  <Lightbulb className="mt-0.5 h-4 w-4 shrink-0 text-[var(--or)]" />
+                  <div>
+                    <span className="font-semibold">Intuition: </span>
+                    {m.details.intuition}
+                  </div>
+                </div>
+              )}
+
               {m.details?.formula && (
                 <div className="mt-3 rounded-xl border border-[var(--line)] bg-[var(--card)] px-3.5 py-2.5 font-mono text-sm text-[var(--ink)]">
-                  <span className="font-sans text-xs font-semibold text-[var(--mute)]">
-                    Formula:{' '}
+                  <span className="font-sans text-xs font-semibold text-[var(--or)]">
+                    Equation / Formula:{' '}
                   </span>
                   {m.details.formula}
                 </div>
               )}
 
               {m.details?.steps && m.details.steps.length > 0 && (
-                <ol className="mt-3 list-decimal space-y-1 pl-5 text-sm text-[var(--mute)]">
-                  {m.details.steps.map((st, idx) => (
-                    <li key={idx}>{st}</li>
-                  ))}
-                </ol>
+                <div className="mt-3">
+                  <div className="mb-1 text-xs font-semibold text-[var(--ink)]">
+                    Step-by-step explanation:
+                  </div>
+                  <ol className="list-decimal space-y-1 pl-5 text-sm text-[var(--mute)]">
+                    {m.details.steps.map((st, idx) => (
+                      <li key={idx}>{st}</li>
+                    ))}
+                  </ol>
+                </div>
               )}
 
               {m.details?.example && (
@@ -371,44 +543,7 @@ export const AiTutorScreen: React.FC<AiTutorScreenProps> = ({
                 </div>
               )}
 
-              {m.details?.citations && m.details.citations.length > 0 && (
-                <div className="mt-3 border-t border-[var(--line)] pt-2.5">
-                  <div className="mb-1.5 text-xs font-medium text-[var(--mute)]">Sources:</div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {m.details.citations.map((c) => (
-                      <button
-                        key={c.id}
-                        type="button"
-                        onClick={() => {
-                          if (c.kind === 'notebook' && c.subjectId) {
-                            const subj = settings.subjects.find((s) => s.id === c.subjectId);
-                            if (subj) {
-                              onNavigate({
-                                name: 'notebook',
-                                title: `${subj.name} Notebook`,
-                                subject: subj,
-                                initialId: c.id,
-                              });
-                            }
-                          } else if (c.kind === 'book') {
-                            onNavigate({
-                              name: 'textbooks',
-                              title: 'My Textbooks',
-                              initialId: c.id,
-                              initialPage: c.page,
-                            });
-                          }
-                        }}
-                        className="slate-btn min-h-[34px] rounded-lg px-2.5 py-1 text-left text-xs font-medium text-[var(--or)]"
-                      >
-                        {c.title}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {m.role === 'ai' && m.id !== 'welcome' && (
+              {m.role === 'ai' && !m.streaming && m.text && (
                 <div className="mt-3 flex flex-wrap items-center gap-2">
                   <button
                     type="button"
@@ -438,29 +573,6 @@ export const AiTutorScreen: React.FC<AiTutorScreenProps> = ({
             </div>
           </div>
         ))}
-
-        {/* Quick Suggestions grouped by subject only on initial welcome state */}
-        {isEmptyState && (
-          <div className="space-y-3 pt-2">
-            {STARTER_CATEGORIES.map((cat) => (
-              <div key={cat.label}>
-                <p className="mb-1.5 text-xs font-medium text-[var(--mute)]">{cat.label}</p>
-                <div className="flex flex-wrap gap-2">
-                  {cat.prompts.map((qp) => (
-                    <button
-                      key={qp}
-                      type="button"
-                      onClick={() => sendQuestion(qp)}
-                      className="slate-btn min-h-[36px] rounded-xl px-3 text-xs font-medium"
-                    >
-                      {qp}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
 
         <div ref={threadEndRef} />
       </div>
@@ -541,18 +653,30 @@ export const AiTutorScreen: React.FC<AiTutorScreenProps> = ({
           type="text"
           value={input}
           onChange={(e) => setInput(e.target.value)}
-          placeholder="Ask or scan an equation..."
+          placeholder="Ask anything, solve math/science, or search notes (Offline)"
           className="slate-input min-h-[48px] flex-1 bg-[var(--card)] px-4 text-base shadow-[var(--sh)]"
         />
 
-        <button
-          type="submit"
-          aria-label="Ask Novi AI"
-          className="slate-btn-or flex min-h-[48px] shrink-0 items-center gap-2 rounded-full px-5 text-sm font-semibold whitespace-nowrap shadow-[var(--sh)]"
-        >
-          <Send className="h-4 w-4" />
-          Ask
-        </button>
+        {busy ? (
+          <button
+            type="button"
+            onClick={stopGeneration}
+            aria-label="Stop response"
+            className="slate-btn-inv flex min-h-[48px] shrink-0 items-center gap-2 rounded-full px-5 text-sm font-semibold whitespace-nowrap shadow-[var(--sh)]"
+          >
+            <Square className="h-3.5 w-3.5 fill-current" />
+            Stop
+          </button>
+        ) : (
+          <button
+            type="submit"
+            aria-label="Ask Novi AI"
+            className="slate-btn-or flex min-h-[48px] shrink-0 items-center gap-2 rounded-full px-5 text-sm font-semibold whitespace-nowrap shadow-[var(--sh)]"
+          >
+            <Send className="h-4 w-4" />
+            Ask
+          </button>
+        )}
       </form>
 
       {showCameraModal && (

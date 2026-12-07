@@ -90,7 +90,7 @@ define(['./workbox-7e5eb42b'], (function (workbox) { 'use strict';
     "revision": "e583321c31210719d60c883f3500b2fa"
   }, {
     "url": "index.html",
-    "revision": "f4e82bd1e709a595948303ca9016f6dc"
+    "revision": "17bd85a53abc0f58215e72daecfc71e2"
   }, {
     "url": "icon.svg",
     "revision": "33363f20071b95f1ae06cb5ad8ed520c"
@@ -98,13 +98,196 @@ define(['./workbox-7e5eb42b'], (function (workbox) { 'use strict';
     "url": "apple-touch-icon.png",
     "revision": "272216b4c6875948cd3d20ead03921e3"
   }, {
+    "url": "ort/ort-wasm-simd-threaded.wasm",
+    "revision": "2d9c0f24c870671b2e2a61459d99d76b"
+  }, {
+    "url": "ort/ort-wasm-simd-threaded.mjs",
+    "revision": "15c3086f3c051eb69f357ae566f8c6f9"
+  }, {
     "url": "assets/workbox-window.prod.es5-zd_v-k4h.js",
     "revision": null
   }, {
-    "url": "assets/index-R4NfDkix.css",
+    "url": "assets/ultrasonic-3-yryHDf.js",
     "revision": null
   }, {
-    "url": "assets/index-DZmZ-M5K.js",
+    "url": "assets/sparkles-CN3Pq3Kk.js",
+    "revision": null
+  }, {
+    "url": "assets/servo-DlhKxooD.js",
+    "revision": null
+  }, {
+    "url": "assets/save-Pv8aqn0a.js",
+    "revision": null
+  }, {
+    "url": "assets/rgb-BxauTIPX.js",
+    "revision": null
+  }, {
+    "url": "assets/pot-DBob2-7l.js",
+    "revision": null
+  }, {
+    "url": "assets/play-BOQs1k0P.js",
+    "revision": null
+  }, {
+    "url": "assets/pen-line-B0abzfNW.js",
+    "revision": null
+  }, {
+    "url": "assets/pause-DssEG18e.js",
+    "revision": null
+  }, {
+    "url": "assets/oled-VUG24aER.js",
+    "revision": null
+  }, {
+    "url": "assets/offlineAi-ipNgEsoe.js",
+    "revision": null
+  }, {
+    "url": "assets/motor-driver-OR4_sGCa.js",
+    "revision": null
+  }, {
+    "url": "assets/motor-DMpx3r4R.js",
+    "revision": null
+  }, {
+    "url": "assets/modelRouter-B5iq-KW4.js",
+    "revision": null
+  }, {
+    "url": "assets/missions-C49duN2y.js",
+    "revision": null
+  }, {
+    "url": "assets/map-pin--8ojGQJn.js",
+    "revision": null
+  }, {
+    "url": "assets/level-shifter-BWbxydZR.js",
+    "revision": null
+  }, {
+    "url": "assets/led-8mcB9YCk.js",
+    "revision": null
+  }, {
+    "url": "assets/ldr-CxOBcplI.js",
+    "revision": null
+  }, {
+    "url": "assets/layers-W7ai8Ut1.js",
+    "revision": null
+  }, {
+    "url": "assets/labscene-sxD4R5t2.js",
+    "revision": null
+  }, {
+    "url": "assets/keyboard-K-XjNPzH.js",
+    "revision": null
+  }, {
+    "url": "assets/index-By8BNeyb.css",
+    "revision": null
+  }, {
+    "url": "assets/index-BXtgctlF.js",
+    "revision": null
+  }, {
+    "url": "assets/handwritingOcr-0-YrLwVt.js",
+    "revision": null
+  }, {
+    "url": "assets/funnel-DZ2RwdKu.js",
+    "revision": null
+  }, {
+    "url": "assets/file-plus-2-Cupf3NFa.js",
+    "revision": null
+  }, {
+    "url": "assets/eye-off-DRT6ULww.js",
+    "revision": null
+  }, {
+    "url": "assets/eye-BWflRXYE.js",
+    "revision": null
+  }, {
+    "url": "assets/droplets-Bq3NHbt4.js",
+    "revision": null
+  }, {
+    "url": "assets/dht11-Bvp1uTVI.js",
+    "revision": null
+  }, {
+    "url": "assets/copy-CZB_EBrT.js",
+    "revision": null
+  }, {
+    "url": "assets/clipboard-copy-WFp00VBA.js",
+    "revision": null
+  }, {
+    "url": "assets/circle-check-D0uOT-cR.js",
+    "revision": null
+  }, {
+    "url": "assets/chemLabAssistantData-CcDES9xg.js",
+    "revision": null
+  }, {
+    "url": "assets/buzzer-DZejjVBO.js",
+    "revision": null
+  }, {
+    "url": "assets/button-PzvYNppB.js",
+    "revision": null
+  }, {
+    "url": "assets/battery-m_w4GBiV.js",
+    "revision": null
+  }, {
+    "url": "assets/assembly-0CEKC-qH.js",
+    "revision": null
+  }, {
+    "url": "assets/TimetableScreen-DOX4LX-5.js",
+    "revision": null
+  }, {
+    "url": "assets/TextbooksScreen-CVOv7q5T.js",
+    "revision": null
+  }, {
+    "url": "assets/TestGeneratorScreen-CZxwVzPE.js",
+    "revision": null
+  }, {
+    "url": "assets/StudyToolsScreen-C34w6OFb.js",
+    "revision": null
+  }, {
+    "url": "assets/SettingsScreen-C2wB2QK_.js",
+    "revision": null
+  }, {
+    "url": "assets/SearchScreen-B4YOk9Iy.js",
+    "revision": null
+  }, {
+    "url": "assets/RoboticsLabScreen-Dr-D6tbi.css",
+    "revision": null
+  }, {
+    "url": "assets/RoboticsLabScreen-BBOD-6Ig.js",
+    "revision": null
+  }, {
+    "url": "assets/PythonScreen-BvljW8n_.js",
+    "revision": null
+  }, {
+    "url": "assets/PracticalRecordsScreen-BRYaoB2P.js",
+    "revision": null
+  }, {
+    "url": "assets/PinModal-n7x-rwyQ.js",
+    "revision": null
+  }, {
+    "url": "assets/OrbitControls-D8eR1GRA.js",
+    "revision": null
+  }, {
+    "url": "assets/OldMapsIndiaScreen-BJYFZ-6C.js",
+    "revision": null
+  }, {
+    "url": "assets/LibraryScreen-COdwDJSH.js",
+    "revision": null
+  }, {
+    "url": "assets/HumanBodyLabScreen-wXSzyt4K.css",
+    "revision": null
+  }, {
+    "url": "assets/HumanBodyLabScreen-CqU-clfO.js",
+    "revision": null
+  }, {
+    "url": "assets/GraphingScreen-BdbRL85e.js",
+    "revision": null
+  }, {
+    "url": "assets/ChemistryLabScreen-nJjMfop3.js",
+    "revision": null
+  }, {
+    "url": "assets/BiologyLabScreen-DnP9vlCw.js",
+    "revision": null
+  }, {
+    "url": "assets/AtomsNucleiScreen-BZgD1HZj.js",
+    "revision": null
+  }, {
+    "url": "assets/AiTutorScreen-BznfwzEu.js",
+    "revision": null
+  }, {
+    "url": "assets/AiMarkdown-DH-wOYYb.js",
     "revision": null
   }, {
     "url": "assets/aistudio/ui_9b0e85d4.js",
@@ -151,6 +334,12 @@ define(['./workbox-7e5eb42b'], (function (workbox) { 'use strict';
   }, {
     "url": "pwa-maskable-512x512.png",
     "revision": "2349f100f3f69b3bd5ee68da99237d44"
+  }, {
+    "url": "ort/ort-wasm-simd-threaded.mjs",
+    "revision": "15c3086f3c051eb69f357ae566f8c6f9"
+  }, {
+    "url": "ort/ort-wasm-simd-threaded.wasm",
+    "revision": "2d9c0f24c870671b2e2a61459d99d76b"
   }, {
     "url": "manifest.webmanifest",
     "revision": "3b7b943803f3f8e6d479abee30682272"

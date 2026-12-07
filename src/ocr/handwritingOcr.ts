@@ -1,5 +1,6 @@
 import type { Stroke, StrokePoint } from '../types';
 import { KNOWLEDGE_BASE } from '../ai/knowledgeBase';
+import { ocrCoordinator } from './ocrRouter';
 
 // 100% Offline On-Device Stylus Handwriting OCR Engine
 // Pipeline:
@@ -34,6 +35,10 @@ interface GlyphSample {
   hCrossBot: number;
   vCrossMid: number;
   holeCount: number;
+  holeY: number; // average normalized Y of enclosed holes in [0..1], -1 if none
+  comX: number; // normalized ink center-of-mass X in [0..1]
+  comY: number; // normalized ink center-of-mass Y in [0..1]
+  traj: Float32Array | null; // 8 resampled normalized (x,y) points along main stroke trajectory
   aspect: number; // bw / bh
   strokeCount: number;
 }
@@ -61,6 +66,25 @@ interface ClusterInfo {
 let cachedTemplates: GlyphTemplate[] | null = null;
 let cachedLexicon: Set<string> | null = null;
 let cachedLexiconByLen: Map<number, string[]> | null = null;
+let cachedPrefixSet: Set<string> | null = null;
+
+const TOP_COMMON_WORDS = new Set(
+  `the be to of and a in that have i it for not on with he as you do at this but his by from they we say her she or an will my one all would there their what so up out if about who get which go me when make can like time no just him know take people into year your good some could them see other than then now look only come its over think also back after use two how our work first well way even new want because any these give day most us am is are was were been being has had did does doing done`
+    .trim()
+    .split(/\s+/)
+);
+
+// High-frequency everyday & STEM words receive a tie-break over rare words
+const COMMON_WORDS = new Set(
+  `water heat math maths learn study studied studying physics chemistry biology science formula solve solved find found equation equations graph line point circle area volume angle triangle
+quick brown fox jumps over lazy dog cat sat mat today tomorrow yesterday morning night school class teacher student exam test question answer problem solution note notes page write writing read reading book books
+hydrogen oxygen carbon nitrogen energy kinetic potential force mass speed velocity gravity light wave waves atom atoms cell cells molecule molecules reaction reactions acid base
+bond bonds form grow flows object objects pull pulls travel travels act acts times equals earth moon orbits sunlight plants make food motion changes clean cleanly conserve conserved conservation fast down
+quadratic derivative integral tangent sine cosine algebra geometry acceleration formula daily degrees celsius density
+hello hi ok okay yes no please thank thanks sorry great fun made make`
+    .trim()
+    .split(/\s+/)
+);
 
 // Everyday English + School/STEM offline vocabulary (~1,100 words, ~8KB)
 const OFFLINE_VOCABULARY = `
@@ -179,7 +203,7 @@ crowd crown curve cycle daily dance dated dealt death debut delay depth doing do
 dozen draft drama drawn dream dress drink drive drove dying eager early earth eight
 elite empty enemy enjoy enter entry equal error event every exact exist extra faith
 false fault fiber field fifth fifty fight final first fixed flash fleet floor fluid
-focus force forth forty forum found frame frank fraud fresh front fruit fully funny
+focus force forces forget forgot forgotten form forth forty forum found frame frank fraud fresh front fruit fully funny
 giant given glass globe going grace grade grand grant grass great green gross group
 grown guard guess guest guide happy harry heart heavy hello hence henry horse hotel house
 human ideal image index inner input issue japan jimmy joint jones judge known label
@@ -308,20 +332,85 @@ woman women wonder wood wooden wool word work worker world worm worry worse
 worship worst worth worthy would wound wrap wrath wreck wrench wrist write
 writer writing written wrong wrote xenon x-ray xylem yard yarn yawn year yeast
 yell yellow yes yesterday yet yield yoga yogurt yolk young youth zero zinc
-zone zoology zoom zygote
+zone zoology zoom zygote conserve conserved conserves conserving around cleanly
 because between through without another different important remember question answer
 example student teacher notebook flashcard python pandas numpy matplotlib sklearn
 photosynthesis mitochondria gravity velocity triangle equation fraction molecule electron
 capital country planet energy system english history biology chemistry physics maths
 hello world slate novi study write notes today tomorrow always never every
+am hi ok mr ms dr pm
+sentence sentences paragraph letter letters book books page pages line lines
+problem problems question questions answer answers reading writing solving studying
+learning playing walking talking testing trying running looking feeling thinking knowing
+wanting needing getting giving seeing hearing saying telling asking helping called
+worked wanted needed started stopped turned moved lived loved liked looked helped asked
+showed tried used wrote read went came saw got made took gave found told said knew
+thought felt left kept put set let ran sat stood
+quick brown fox jumps over lazy dog sleeping sofa morning evening night afternoon
+formula formulas quadratic derivative integral kinetic potential hydrogen oxygen nitrogen
+helium sodium carbon lithium potassium calcium magnesium aluminum
+this that these those there here where when why how what which who whose whom
+they them their theirs our ours your yours his her hers
+could would should shall might must will being been were was are have has had does did
+yes no maybe often sometimes usually really very quite rather almost already still yet
+please sorry thank thanks welcome friend friends family school college class teacher
+student students exam exams test tests chapter chapters topic topics subject subjects
+monday tuesday wednesday thursday friday saturday sunday
+january february march april may june july august september october november december
+zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty thirty forty fifty sixty seventy eighty ninety hundred thousand million
+first second third fourth fifth sixth seventh eighth ninth tenth
+north south east west left right top bottom center middle front back inside outside above below under beside near far away
+always never sometimes often usually rarely soon later early late now then already still yet
+happy sad angry tired excited worried calm proud glad afraid
+big small large little tall short long wide narrow high low deep shallow fast slow hot cold warm cool dry wet clean dirty hard soft heavy light strong weak
+faster quicker slower higher lower larger smaller longer shorter wider deeper heavier lighter stronger weaker hotter colder warmer cooler better older newer cleaner sharper brighter darker closer further earlier later simpler easier harder teacher writer worker reader learner solver player maker helper starter computer server filter
+don't can't won't it's i'm you're we're they're isn't aren't wasn't weren't hasn't haven't didn't doesn't couldn't wouldn't shouldn't that's what's there's here's let's i've i'll i'd you'll we'll
 `.trim().split(/\s+/);
 
-function getLexicon(): { set: Set<string>; byLen: Map<number, string[]> } {
-  if (cachedLexicon && cachedLexiconByLen) {
-    return { set: cachedLexicon, byLen: cachedLexiconByLen };
+function addAllPrefixes(word: string, prefixSet: Set<string>): void {
+  for (let i = 1; i <= word.length; i++) {
+    prefixSet.add(word.slice(0, i));
+  }
+}
+
+function wordFrequencyBonus(word: string): number {
+  if (TOP_COMMON_WORDS.has(word)) return 0.30;
+  if (COMMON_WORDS.has(word)) return 0.25;
+  return 0;
+}
+
+const VALID_LY_ADVERBS = new Set(
+  `quickly slowly safely easily happily simply nearly mainly mostly clearly cleanly exactly usually finally recently strongly directly gradually naturally similarly carefully completely actually probably certainly obviously rapidly widely tightly lightly softly loudly quietly deeply highly purely newly truly duly fully only early daily weekly monthly yearly`
+    .trim()
+    .split(/\s+/)
+);
+
+const NO_INFLECT_WORDS = new Set(
+  `wove wrote drove spoke stole broke chose froze forgot took shook gave came became made said went sent spent built held told sold kept slept felt left met sat stood flew blew grew knew threw drew caught taught brought bought fought thought sought found bound wound into onto upon from with what that this then when where here there whose whom which while since until unless about above below under after before between through without because though although against toward within across along among around behind beside beyond during except inside outside`
+    .trim()
+    .split(/\s+/)
+);
+
+function getLexicon(): {
+  set: Set<string>;
+  byLen: Map<number, string[]>;
+  prefixSet: Set<string>;
+} {
+  if (cachedLexicon && cachedLexiconByLen && cachedPrefixSet) {
+    return { set: cachedLexicon, byLen: cachedLexiconByLen, prefixSet: cachedPrefixSet };
   }
   const set = new Set<string>();
+  const prefixSet = new Set<string>();
   for (const w of OFFLINE_VOCABULARY) {
+    if (w) set.add(w.toLowerCase());
+  }
+  for (const w of TOP_COMMON_WORDS) {
+    if (w) set.add(w.toLowerCase());
+  }
+  for (const w of COMMON_WORDS) {
+    if (w) set.add(w.toLowerCase());
+  }
+  for (const w of VALID_LY_ADVERBS) {
     if (w) set.add(w.toLowerCase());
   }
   for (const entry of KNOWLEDGE_BASE) {
@@ -332,15 +421,95 @@ function getLexicon(): { set: Set<string>; byLen: Map<number, string[]> } {
       for (const w of words) set.add(w);
     }
   }
+
   const byLen = new Map<number, string[]>();
+  const sibilantEnd = /(?:s|x|z|ch|sh)$/;
+  const consYEnd = /[bcdfghjklmnpqrstvwxz]y$/;
+  const vowelYEnd = /[aeiou]y$/;
+  const nonPluralizableEnd = /(?:ly|ed|ing|ous|ful|less|ness|ism|ity|ive)$/;
+
   for (const w of set) {
     const arr = byLen.get(w.length);
     if (arr) arr.push(w);
     else byLen.set(w.length, [w]);
+
+    // Populate prefix trie set for base words + grammatically valid English inflections only
+    addAllPrefixes(w, prefixSet);
+    if (w.length >= 3 && !NO_INFLECT_WORDS.has(w)) {
+      if (sibilantEnd.test(w)) {
+        addAllPrefixes(`${w}es`, prefixSet);
+      } else if (consYEnd.test(w)) {
+        addAllPrefixes(`${w.slice(0, -1)}ies`, prefixSet);
+        addAllPrefixes(`${w.slice(0, -1)}ied`, prefixSet);
+      } else if (vowelYEnd.test(w) || (!nonPluralizableEnd.test(w) && !w.endsWith('y'))) {
+        addAllPrefixes(`${w}s`, prefixSet);
+      }
+      if (w.endsWith('e')) {
+        addAllPrefixes(`${w}d`, prefixSet);
+        if (w.length >= 4 && !w.endsWith('ee') && !w.endsWith('ie')) {
+          addAllPrefixes(`${w.slice(0, -1)}ing`, prefixSet);
+        }
+      } else if (!nonPluralizableEnd.test(w) && !w.endsWith('y')) {
+        addAllPrefixes(`${w}ed`, prefixSet);
+        addAllPrefixes(`${w}ing`, prefixSet);
+      }
+    }
   }
+  prefixSet.add('a');
+  prefixSet.add('i');
+
   cachedLexicon = set;
   cachedLexiconByLen = byLen;
-  return { set, byLen };
+  cachedPrefixSet = prefixSet;
+  return { set, byLen, prefixSet };
+}
+
+function isInLexicon(word: string, lexicon: Set<string>): boolean {
+  if (!word) return false;
+  if (word === 'a' || word === 'i') return true;
+  if (lexicon.has(word)) return true;
+  if (word.includes("'")) {
+    const stripped = word.replace(/'/g, '');
+    if (lexicon.has(word) || lexicon.has(stripped)) return true;
+    const base = word.replace(/'s$/, '');
+    if (base.length >= 2 && lexicon.has(base)) return true;
+  }
+  if (word.length >= 4) {
+    if (word.endsWith('es') && word.length >= 5) {
+      const stem = word.slice(0, -2);
+      if (/(?:s|x|z|ch|sh)$/.test(stem) && !NO_INFLECT_WORDS.has(stem) && lexicon.has(stem)) return true;
+    }
+    if (word.endsWith('ies') && word.length >= 5) {
+      const stem = `${word.slice(0, -3)}y`;
+      if (/[bcdfghjklmnpqrstvwxz]y$/.test(stem) && lexicon.has(stem)) return true;
+    }
+    if (word.endsWith('ied') && word.length >= 5) {
+      const stem = `${word.slice(0, -3)}y`;
+      if (/[bcdfghjklmnpqrstvwxz]y$/.test(stem) && lexicon.has(stem)) return true;
+    }
+    if (word.endsWith('s') && !word.endsWith('ss')) {
+      const stem = word.slice(0, -1);
+      if (
+        !NO_INFLECT_WORDS.has(stem) &&
+        !/(?:s|x|z|ch|sh|ly|ed|ing|ous|ful|less|ness|ism|ity|ive)$/.test(stem) &&
+        !/[bcdfghjklmnpqrstvwxz]y$/.test(stem) &&
+        lexicon.has(stem)
+      ) {
+        return true;
+      }
+    }
+    if (word.endsWith('ed') && (lexicon.has(word.slice(0, -2)) || lexicon.has(word.slice(0, -1)))) {
+      return true;
+    }
+    if (
+      word.endsWith('ing') &&
+      word.length >= 5 &&
+      (lexicon.has(word.slice(0, -3)) || lexicon.has(word.slice(0, -3) + 'e'))
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 // ---------- Stage 1: Exact Vector Eraser Clipping ----------
@@ -501,12 +670,14 @@ function countCrossingsCol(grid: Float32Array, size: number, x: number): number 
   return crossings;
 }
 
-function countEnclosedHoles(rawInt: Float32Array, size: number): number {
+function countEnclosedHoles(
+  rawInt: Float32Array,
+  size: number
+): { holeCount: number; holeY: number } {
   const thresh = 0.24;
   const visited = new Uint8Array(size * size);
   const queue: number[] = [];
 
-  // Flood-fill all exterior empty cells starting from the outer 1px border
   for (let i = 0; i < size; i++) {
     const borderCells = [i, (size - 1) * size + i, i * size, i * size + (size - 1)];
     for (const idx of borderCells) {
@@ -540,19 +711,22 @@ function countEnclosedHoles(rawInt: Float32Array, size: number): number {
     }
   }
 
-  // Count distinct interior empty pockets (minimum 2 cells to ignore 1px speckle)
   let holes = 0;
+  let holeYSum = 0;
+  let holeCells = 0;
   for (let idx = 0; idx < size * size; idx++) {
     if (!visited[idx] && rawInt[idx] <= thresh) {
       const compQueue = [idx];
       visited[idx] = 1;
       let count = 0;
+      let sumY = 0;
       let ch = 0;
       while (ch < compQueue.length) {
         const cur = compQueue[ch++];
         count++;
         const x = cur % size;
         const y = (cur - x) / size;
+        sumY += y / (size - 1);
         const nbrs = [
           x > 0 ? cur - 1 : -1,
           x + 1 < size ? cur + 1 : -1,
@@ -566,10 +740,67 @@ function countEnclosedHoles(rawInt: Float32Array, size: number): number {
           }
         }
       }
-      if (count >= 2) holes++;
+      if (count >= 2) {
+        holes++;
+        holeYSum += sumY;
+        holeCells += count;
+      }
     }
   }
-  return Math.min(3, holes);
+  return {
+    holeCount: Math.min(3, holes),
+    holeY: holeCells > 0 ? holeYSum / holeCells : -1,
+  };
+}
+
+function computeCenterOfMass(rawInt: Float32Array, size: number): { comX: number; comY: number } {
+  let wSum = 0;
+  let xSum = 0;
+  let ySum = 0;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const v = rawInt[y * size + x];
+      if (v > 0.05) {
+        wSum += v;
+        xSum += (x / (size - 1)) * v;
+        ySum += (y / (size - 1)) * v;
+      }
+    }
+  }
+  if (wSum <= 1e-6) return { comX: 0.5, comY: 0.5 };
+  return { comX: xSum / wSum, comY: ySum / wSum };
+}
+
+function resampleTrajectory8(
+  pts: Array<{ x: number; y: number }>,
+  bx: number,
+  by: number,
+  bw: number,
+  bh: number
+): Float32Array | null {
+  if (pts.length < 2) return null;
+  const N = 8;
+  const cum: number[] = [0];
+  let total = 0;
+  for (let i = 1; i < pts.length; i++) {
+    total += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+    cum.push(total);
+  }
+  if (total < 1e-4) return null;
+
+  const out = new Float32Array(N * 2);
+  let j = 0;
+  for (let k = 0; k < N; k++) {
+    const target = (k / (N - 1)) * total;
+    while (j < cum.length - 2 && cum[j + 1] < target) j++;
+    const segLen = Math.max(1e-6, cum[j + 1] - cum[j]);
+    const t = Math.max(0, Math.min(1, (target - cum[j]) / segLen));
+    const px = pts[j].x + (pts[j + 1].x - pts[j].x) * t;
+    const py = pts[j].y + (pts[j + 1].y - pts[j].y) * t;
+    out[k * 2] = Math.max(0, Math.min(1, (px - bx) / Math.max(2, bw)));
+    out[k * 2 + 1] = Math.max(0, Math.min(1, (py - by) / Math.max(2, bh)));
+  }
+  return out;
 }
 
 function extractFeaturesFromPolylines(
@@ -597,6 +828,10 @@ function extractFeaturesFromPolylines(
       hCrossBot: 0,
       vCrossMid: 0,
       holeCount: 0,
+      holeY: -1,
+      comX: 0.5,
+      comY: 0.5,
+      traj: null,
       aspect: 1,
       strokeCount: 0,
     };
@@ -607,11 +842,17 @@ function extractFeaturesFromPolylines(
   const bx = overrideBox ? overrideBox.minX : minX;
   const by = overrideBox ? overrideBox.minY : minY;
 
-  const scale = Math.min(INNER / Math.max(3, bw), INNER / Math.max(3, bh));
-  const dw = bw * scale;
-  const dh = bh * scale;
-  const ox = (GRID - dw) / 2 - bx * scale;
-  const oy = (GRID - dh) / 2 - by * scale;
+  const rawScaleX = INNER / Math.max(3, bw);
+  const rawScaleY = INNER / Math.max(3, bh);
+  const baseScale = Math.min(rawScaleX, rawScaleY);
+  const boxAspect = bw / Math.max(2, bh);
+  const maxStretch = boxAspect >= 0.34 && boxAspect <= 2.35 ? 1.55 : 1.08;
+  const scaleX = Math.min(rawScaleX, baseScale * maxStretch);
+  const scaleY = Math.min(rawScaleY, baseScale * maxStretch);
+  const dw = bw * scaleX;
+  const dh = bh * scaleY;
+  const ox = (GRID - dw) / 2 - bx * scaleX;
+  const oy = (GRID - dh) / 2 - by * scaleY;
 
   const rawInt = new Float32Array(GRID * GRID);
   const dirs = new Float32Array(4 * DIR_GRID * DIR_GRID);
@@ -657,14 +898,14 @@ function extractFeaturesFromPolylines(
   for (const poly of polylines) {
     if (poly.length === 0) continue;
     if (poly.length === 1) {
-      splat(poly[0].x * scale + ox, poly[0].y * scale + oy, [0.25, 0.25, 0.25, 0.25]);
+      splat(poly[0].x * scaleX + ox, poly[0].y * scaleY + oy, [0.25, 0.25, 0.25, 0.25]);
       continue;
     }
     for (let i = 0; i < poly.length - 1; i++) {
-      const x1 = poly[i].x * scale + ox;
-      const y1 = poly[i].y * scale + oy;
-      const x2 = poly[i + 1].x * scale + ox;
-      const y2 = poly[i + 1].y * scale + oy;
+      const x1 = poly[i].x * scaleX + ox;
+      const y1 = poly[i].y * scaleY + oy;
+      const x2 = poly[i + 1].x * scaleX + ox;
+      const y2 = poly[i + 1].y * scaleY + oy;
       const vx = x2 - x1;
       const vy = y2 - y1;
       const len = Math.hypot(vx, vy);
@@ -694,7 +935,9 @@ function extractFeaturesFromPolylines(
   const hCrossMid = countCrossingsRow(rawInt, GRID, 10);
   const hCrossBot = countCrossingsRow(rawInt, GRID, 14);
   const vCrossMid = countCrossingsCol(rawInt, GRID, 10);
-  const holeCount = countEnclosedHoles(rawInt, GRID);
+  const { holeCount, holeY } = countEnclosedHoles(rawInt, GRID);
+  const { comX, comY } = computeCenterOfMass(rawInt, GRID);
+  const traj = polylines.length === 1 ? resampleTrajectory8(polylines[0], bx, by, bw, bh) : null;
 
   const intensity = gaussianBlurGrid(rawInt, GRID);
   l2Normalize(intensity);
@@ -708,6 +951,10 @@ function extractFeaturesFromPolylines(
     hCrossBot,
     vCrossMid,
     holeCount,
+    holeY,
+    comX,
+    comY,
+    traj,
     aspect: bw / bh,
     strokeCount: polylines.length,
   };
@@ -736,16 +983,22 @@ function extractFeaturesFromImageData(img: ImageData): GlyphSample | null {
 
   // Sample into 20x20 grid directly by bilinear alpha sampling
   const rawInt = new Float32Array(GRID * GRID);
-  const scale = Math.min(INNER / bw, INNER / bh);
-  const dw = bw * scale;
-  const dh = bh * scale;
+  const rawScaleX = INNER / bw;
+  const rawScaleY = INNER / bh;
+  const baseScale = Math.min(rawScaleX, rawScaleY);
+  const imgAspect = bw / bh;
+  const maxStretch = imgAspect >= 0.34 && imgAspect <= 1.9 ? 1.55 : 1.08;
+  const scaleX = Math.min(rawScaleX, baseScale * maxStretch);
+  const scaleY = Math.min(rawScaleY, baseScale * maxStretch);
+  const dw = bw * scaleX;
+  const dh = bh * scaleY;
   const dx0 = (GRID - dw) / 2;
   const dy0 = (GRID - dh) / 2;
 
   for (let gy = 0; gy < GRID; gy++) {
     for (let gx = 0; gx < GRID; gx++) {
-      const sx = minX + (gx + 0.5 - dx0) / scale;
-      const sy = minY + (gy + 0.5 - dy0) / scale;
+      const sx = minX + (gx + 0.5 - dx0) / scaleX;
+      const sy = minY + (gy + 0.5 - dy0) / scaleY;
       if (sx >= minX - 0.5 && sx <= maxX + 0.5 && sy >= minY - 0.5 && sy <= maxY + 0.5) {
         const ix = Math.max(0, Math.min(width - 1, Math.round(sx)));
         const iy = Math.max(0, Math.min(height - 1, Math.round(sy)));
@@ -799,7 +1052,8 @@ function extractFeaturesFromImageData(img: ImageData): GlyphSample | null {
   const hCrossMid = countCrossingsRow(rawInt, GRID, 10);
   const hCrossBot = countCrossingsRow(rawInt, GRID, 14);
   const vCrossMid = countCrossingsCol(rawInt, GRID, 10);
-  const holeCount = countEnclosedHoles(rawInt, GRID);
+  const { holeCount, holeY } = countEnclosedHoles(rawInt, GRID);
+  const { comX, comY } = computeCenterOfMass(rawInt, GRID);
 
   const intensity = gaussianBlurGrid(rawInt, GRID);
   l2Normalize(intensity);
@@ -813,6 +1067,10 @@ function extractFeaturesFromImageData(img: ImageData): GlyphSample | null {
     hCrossBot,
     vCrossMid,
     holeCount,
+    holeY,
+    comX,
+    comY,
+    traj: null,
     aspect: bw / bh,
     strokeCount: 1,
   };
@@ -842,6 +1100,8 @@ const HANDWRITTEN_PROTOTYPES: Array<[string, string]> = [
   ['i', '50,36 50,90|50,12 50,18'],
   ['i', '46,36 48,82 62,88|46,12 46,18'],
   ['j', '62,36 62,76 48,94 26,90 20,76|62,12 62,18'],
+  ['j', '56,36 56,78 44,94 26,88|56,12 58,18'],
+  ['j', '58,36 58,76 42,92 22,84|58,12 60,18'],
   ['k', '22,8 22,90|70,38 24,62 74,90'],
   ['k', '22,8 22,90|68,40 24,60|42,54 74,90'],
   ['l', '48,8 48,88'],
@@ -931,32 +1191,50 @@ const HANDWRITTEN_PROTOTYPES: Array<[string, string]> = [
   ['9', '74,34 52,12 24,24 22,46 48,56 74,40|74,20 72,90'],
   ['9', '74,34 50,12 24,24 22,46 50,54 74,36 70,86'],
 
-  // Authentic cursive & connected-handwriting forms (with entry/exit ligature curves)
+  // Additional authentic cursive & 2-stroke variants
+  ['F', '82,10 20,10 20,90|20,50 70,50'],
+  ['D', '18,8 18,90|18,10 66,14 84,48 66,86 18,90'],
+  ['L', '22,8 22,90 82,90'],
   ['a', '10,74 28,58 66,30 42,22 20,44 20,76 44,86 68,54 72,26 70,76 88,78'],
+  ['a', '12,78 44,40 20,56 22,86 52,92 76,56 76,42 76,90 90,78'],
+  ['a', '10,74 36,52 64,34 32,36 16,66 42,88 68,54 70,32 70,84 86,78'],
   ['b', '12,78 36,36 50,10 38,14 26,52 24,84 48,88 72,72 64,48 40,56 88,68'],
   ['c', '12,76 34,54 72,28 48,22 24,42 24,78 52,88 86,74'],
+  ['c', '10,78 45,44 74,44 42,40 20,60 26,88 64,92 90,76'],
   ['d', '12,74 44,32 22,48 22,78 46,88 68,54 72,10 68,82 88,76'],
+  ['d', '12,78 45,40 18,58 22,88 54,94 76,56 78,8 76,88 90,78'],
   ['e', '10,78 42,60 66,38 56,22 34,30 22,62 38,86 70,82 90,68'],
   ['e', '14,76 58,46 60,24 38,24 22,56 36,84 72,82 88,68'],
   ['f', '14,68 44,36 62,10 46,10 38,52 38,94 58,84 46,60 86,62'],
+  ['f', '12,72 44,36 62,6 46,10 38,54 38,94 58,82 46,56 90,58'],
+  ['f', '22,68 44,36 54,8 42,12 38,56 38,94 52,84 44,58 66,60'],
+  ['f', '10,64 36,34 52,8 36,12 30,52 30,94 48,84 36,60 82,62'],
   ['g', '12,68 58,30 34,24 18,46 28,68 62,48 64,26 58,84 40,96 22,86 84,60'],
+  ['g', '10,72 46,38 20,54 24,78 56,80 74,50 74,38 68,94 44,98 26,88 88,72'],
   ['h', '12,76 38,34 48,10 34,14 24,56 24,88 46,44 68,46 70,82 88,76'],
   ['h', '12,82 32,40 44,12 28,14 28,84 44,50 66,50 68,84 88,76'],
   ['i', '14,78 42,46 44,82 78,74|48,14 48,22'],
   ['i', '14,78 44,38 46,84 84,74'],
+  ['j', '10,66 56,30 56,86 36,96 18,86 84,60'],
   ['k', '12,76 38,32 48,10 34,14 24,88 30,54 64,42 40,62 66,84 88,74'],
   ['l', '12,80 42,44 60,12 46,12 30,54 32,84 62,86 88,72'],
   ['l', '14,82 44,38 56,12 40,14 38,84 84,74'],
   ['m', '10,74 22,38 22,86 38,38 48,86 64,38 74,84 90,74'],
   ['n', '12,74 28,36 28,86 52,38 68,84 88,74'],
   ['o', '14,72 44,30 22,42 22,76 48,86 70,64 62,32 88,52'],
+  ['o', '10,74 40,46 66,30 38,34 24,66 48,86 72,66 68,36 90,50'],
   ['p', '12,70 36,24 30,96 34,42 62,28 76,52 54,74 32,68 88,72'],
+  ['q', '10,74 48,34 20,52 24,78 56,80 74,48 72,96 88,82'],
   ['r', '14,78 36,36 44,24 68,36 62,78 88,74'],
   ['r', '16,78 32,32 58,34 62,80 86,74'],
+  ['r', '12,78 32,38 54,36 68,46 64,88 90,76'],
   ['s', '14,78 48,24 68,44 70,76 42,88 22,78 88,72'],
   ['t', '14,78 46,38 52,12 48,82 70,84 88,74|26,38 76,34'],
+  ['t', '12,78 46,32 50,8 48,86 72,90 90,76|24,38 76,38'],
   ['u', '12,74 30,36 30,82 54,84 70,36 72,82 88,74'],
   ['v', '14,68 34,32 48,84 72,34 88,46'],
+  ['v', '12,70 32,38 48,92 74,40 90,52'],
+  ['v', '18,52 34,28 50,88 74,30 88,42'],
   ['w', '10,68 24,32 36,84 52,42 66,84 80,34 92,46'],
   ['y', '14,66 32,32 32,72 56,70 68,30 62,86 40,96 22,84 86,58'],
   ['z', '16,36 66,34 32,66 64,74 44,96 22,86 86,66'],
@@ -965,6 +1243,10 @@ const HANDWRITTEN_PROTOTYPES: Array<[string, string]> = [
   ['+', '50,16 50,84|16,50 84,50'],
   ['-', '12,50 88,50'],
   ['=', '14,34 86,34|14,66 86,66'],
+  ['^', '20,44 50,12 80,44'],
+  ['*', '50,14 50,86|18,32 82,68|82,32 18,68'],
+  ['<', '76,18 22,50 76,82'],
+  ['>', '24,18 78,50 24,82'],
   ['/', '78,10 22,90'],
   ['(', '66,10 38,30 34,50 40,72 66,90'],
   [')', '34,10 62,30 66,50 60,72 34,90'],
@@ -1103,6 +1385,10 @@ interface LineMetrics {
   capTopY: number;
   baselineY: number;
   lineCapH: number;
+  lineXHeight: number;
+  slope: number;
+  anchorX: number;
+  lineSlant: number;
 }
 
 const DESCENDERS = new Set(['g', 'j', 'p', 'q', 'y', ',']);
@@ -1115,18 +1401,29 @@ const XHEIGHT_ONLY = new Set([
   'a', 'c', 'e', 'm', 'n', 'o', 'r', 's', 'u', 'v', 'w', 'x', 'z',
 ]);
 
+function localLineBands(line: LineMetrics, x: number): { capTopY: number; baselineY: number } {
+  const dy = line.slope * (x - line.anchorX);
+  return {
+    capTopY: line.capTopY + dy,
+    baselineY: line.baselineY + dy,
+  };
+}
+
 function scoreSampleAgainstTemplates(
   sample: GlyphSample,
   box: BBox | null,
   line: LineMetrics,
-  forbidSymbols = false
+  forbidSymbols = false,
+  proseBias = false,
+  isSlicedSegment = false
 ): CharCandidate[] {
   const templates = getTemplates();
   const bestPerChar = new Map<string, number>();
 
+  const bands = box ? localLineBands(line, box.cx) : { capTopY: line.capTopY, baselineY: line.baselineY };
   const relH = box ? box.h / Math.max(16, line.lineCapH) : 0.7;
-  const extendsBelow = box ? box.maxY > line.baselineY + line.lineCapH * 0.18 : false;
-  const startsNearCap = box ? box.minY < line.capTopY + line.lineCapH * 0.16 : false;
+  const extendsBelow = box ? box.maxY > bands.baselineY + line.lineCapH * 0.2 : false;
+  const startsNearCap = box ? box.minY < bands.capTopY + line.lineCapH * 0.16 : false;
   const isCompactXHeight = box
     ? relH < 0.76 && !startsNearCap && !extendsBelow
     : false;
@@ -1136,7 +1433,7 @@ function scoreSampleAgainstTemplates(
     const ratioDiff = Math.abs(
       Math.log(Math.max(0.15, sample.aspect) / Math.max(0.15, tpl.sample.aspect))
     );
-    if (ratioDiff > 1.05) continue;
+    if (ratioDiff > 1.2) continue;
 
     let dotInt = 0;
     const sInt = sample.intensity;
@@ -1154,35 +1451,73 @@ function scoreSampleAgainstTemplates(
         Math.abs(sample.vCrossMid - tpl.sample.vCrossMid) +
         0.6 * Math.abs(sample.hCrossTop - tpl.sample.hCrossTop) +
         0.6 * Math.abs(sample.hCrossBot - tpl.sample.hCrossBot)) *
-      0.028;
+      0.025;
 
-    let score = 0.56 * dotInt + 0.44 * dotDir - ratioDiff * 0.14 - crossPenalty;
+    const aspectPenalty = Math.max(0, ratioDiff - 0.38) * 0.1;
+    let score = 0.56 * dotInt + 0.44 * dotDir - aspectPenalty - crossPenalty;
 
-    // Topological hole-count similarity (distinguishes o/a/b/d/p/q/8/B vs c/u/n/h/3/S)
+    // Topological hole-count + vertical hole position similarity (b/d/a/6 low hole vs p/9/e high hole)
     if (sample.holeCount === tpl.sample.holeCount) {
-      if (sample.holeCount > 0) score += 0.055;
+      if (sample.holeCount > 0) {
+        score += 0.045;
+        if (sample.holeY >= 0 && tpl.sample.holeY >= 0) {
+          score -= Math.min(0.05, Math.abs(sample.holeY - tpl.sample.holeY) * 0.08);
+        }
+      }
     } else {
-      score -= Math.min(0.08, Math.abs(sample.holeCount - tpl.sample.holeCount) * 0.042);
+      score -= Math.min(0.075, Math.abs(sample.holeCount - tpl.sample.holeCount) * 0.038);
+    }
+
+    // Center-of-mass moment & dynamic 8-point stroke trajectory similarity
+    const comDist = Math.hypot(sample.comX - tpl.sample.comX, sample.comY - tpl.sample.comY);
+    score -= Math.min(0.06, comDist * 0.09);
+
+    if (sample.traj && tpl.sample.traj && sample.strokeCount === 1 && tpl.sample.strokeCount === 1) {
+      let ptDistSum = 0;
+      for (let ti = 0; ti < 16; ti += 2) {
+        ptDistSum += Math.hypot(
+          sample.traj[ti] - tpl.sample.traj[ti],
+          sample.traj[ti + 1] - tpl.sample.traj[ti + 1]
+        );
+      }
+      const avgTrajDist = ptDistSum / 8;
+      // On sliced cursive segments, entry/exit points lie on arbitrary cut walls, so keep trajectory gentle
+      const trajWeight = isSlicedSegment ? 0.05 : 0.16;
+      const trajCap = isSlicedSegment ? 0.035 : 0.11;
+      score -= Math.min(trajCap, avgTrajDist * trajWeight);
     }
 
     // Line-relative height & baseline bonuses/penalties
     if (box) {
       if (isCompactXHeight) {
         if (XHEIGHT_ONLY.has(tpl.char)) score += 0.045;
-        else if (ASCENDERS_AND_CAPS.has(tpl.char)) score -= 0.055;
-      } else if (relH >= 0.85 && startsNearCap) {
+        else if (ASCENDERS_AND_CAPS.has(tpl.char)) score -= relH < 0.72 ? 0.075 : 0.055;
+      } else if (relH >= 0.84 && startsNearCap) {
         if (ASCENDERS_AND_CAPS.has(tpl.char)) score += 0.035;
-        else if (XHEIGHT_ONLY.has(tpl.char)) score -= 0.04;
+        else if (XHEIGHT_ONLY.has(tpl.char)) score -= 0.035;
       }
       if (extendsBelow) {
-        if (DESCENDERS.has(tpl.char)) score += 0.05;
-        else if (XHEIGHT_ONLY.has(tpl.char) || /[0-9A-Z]/.test(tpl.char)) score -= 0.04;
+        if (DESCENDERS.has(tpl.char)) score += 0.055;
+        else if (tpl.char === 'f') score += startsNearCap ? 0.055 : 0.015;
+        else score -= 0.048;
       }
     }
 
     // Stroke count consistency hint for multi-stroke glyphs (=, +, x, t, f, i, j, A, H, E, F, K, T)
     if (sample.strokeCount >= 2 && tpl.sample.strokeCount >= 2) {
-      score += 0.015;
+      score += isSlicedSegment && /^[tfix]$/.test(tpl.char) ? 0.048 : 0.022;
+    } else if (isSlicedSegment && sample.strokeCount >= 2 && tpl.sample.strokeCount === 1 && !/^[tfixj]$/.test(tpl.char)) {
+      score -= 0.032;
+    }
+    if (sample.strokeCount >= 2 && tpl.char === ',') {
+      score -= 0.085;
+    }
+
+    if (proseBias) {
+      if (/^[a-z]$/.test(tpl.char)) score += 0.028;
+      else if (/^[A-Z]$/.test(tpl.char)) score += 0.012;
+      else if (tpl.isSymbol && !/^[.,?!:;'-]$/.test(tpl.char)) score -= 0.04;
+      else if (/^[0-9]$/.test(tpl.char)) score -= 0.025;
     }
 
     const prev = bestPerChar.get(tpl.char) ?? -Infinity;
@@ -1199,32 +1534,36 @@ function scoreSampleAgainstTemplates(
 function classifyCluster(
   strokes: Stroke[],
   box: BBox,
-  line: LineMetrics
+  line: LineMetrics,
+  proseBias = false
 ): { cands: CharCandidate[]; isSmallMark: boolean; isFlatDash: boolean } {
   const aspect = box.w / box.h;
   const H = line.lineCapH;
+  const bands = localLineBands(line, box.cx);
 
-  // Unambiguous small punctuation based on vertical placement relative to baseline
-  if (box.w < H * 0.24 && box.h < H * 0.24) {
-    if (box.cy < line.capTopY + H * 0.35) {
+  // Unambiguous small punctuation based on vertical placement relative to local baseline
+  if (box.w < H * 0.32 && box.h < H * 0.48 && (box.h < H * 0.25 || box.cy > bands.baselineY - H * 0.16)) {
+    if (box.h < H * 0.36 && box.cy < bands.capTopY + H * 0.35) {
       return {
         cands: [{ char: "'", score: 0.9 }, { char: '.', score: 0.5 }],
         isSmallMark: true,
         isFlatDash: false,
       };
     }
-    if (box.maxY > line.baselineY + H * 0.14 && box.h > box.w * 1.25) {
+    if (box.maxY > bands.baselineY + H * 0.04 && box.h > box.w * 1.1) {
       return {
-        cands: [{ char: ',', score: 0.92 }, { char: '.', score: 0.6 }],
+        cands: [{ char: ',', score: 0.93 }, { char: '.', score: 0.6 }],
         isSmallMark: true,
         isFlatDash: false,
       };
     }
-    return {
-      cands: [{ char: '.', score: 0.94 }, { char: ',', score: 0.5 }],
-      isSmallMark: true,
-      isFlatDash: false,
-    };
+    if (box.w < H * 0.24 && box.h < H * 0.24) {
+      return {
+        cands: [{ char: '.', score: 0.94 }, { char: ',', score: 0.5 }],
+        isSmallMark: true,
+        isFlatDash: false,
+      };
+    }
   }
 
   // Horizontal dash '-'
@@ -1236,14 +1575,17 @@ function classifyCluster(
     };
   }
 
-  // Double horizontal '='
-  if (strokes.length === 2 && aspect > 1.05 && box.h < H * 0.65) {
+  // Double horizontal '=' (strictly equal-ish narrow flat bars, never wide cursive word + 't' crossbar!)
+  if (strokes.length === 2 && aspect > 0.9 && box.w < H * 1.35 && box.h < H * 0.72) {
     const b0 = strokeBox(strokes[0]);
     const b1 = strokeBox(strokes[1]);
     if (
-      b0.w > b0.h * 1.45 &&
-      b1.w > b1.h * 1.45 &&
-      Math.abs(b0.cx - b1.cx) < box.w * 0.45
+      b0.w > b0.h * 1.35 &&
+      b1.w > b1.h * 1.35 &&
+      b0.h < H * 0.34 &&
+      b1.h < H * 0.34 &&
+      Math.max(b0.w, b1.w) <= Math.min(b0.w, b1.w) * 1.85 &&
+      Math.abs(b0.cx - b1.cx) < Math.max(12, box.w * 0.5)
     ) {
       return {
         cands: [{ char: '=', score: 0.96 }],
@@ -1272,43 +1614,113 @@ function classifyCluster(
     }
   }
 
+  // Exclamation mark '!' (tall upper stem + small bottom dot below gap)
+  if (strokes.length === 2 && box.w < H * 0.38 && box.h >= H * 0.45) {
+    const b0 = strokeBox(strokes[0]);
+    const b1 = strokeBox(strokes[1]);
+    const topB = b0.cy <= b1.cy ? b0 : b1;
+    const botB = b0.cy <= b1.cy ? b1 : b0;
+    if (
+      botB.w < H * 0.26 &&
+      botB.h < H * 0.26 &&
+      topB.h >= H * 0.30 &&
+      topB.w < H * 0.32 &&
+      botB.minY > topB.maxY + Math.max(2, H * 0.04)
+    ) {
+      return {
+        cands: [{ char: '!', score: 0.96 }, { char: 'l', score: 0.45 }],
+        isSmallMark: false,
+        isFlatDash: false,
+      };
+    }
+  }
+
   const polys = strokes.map((s) => s.points);
-  const sample = extractFeaturesFromPolylines(polys, box);
+  const rawSample = extractFeaturesFromPolylines(polys, box);
+  let bestMap = new Map<string, number>();
+  for (const c of scoreSampleAgainstTemplates(rawSample, box, line, false, proseBias)) {
+    bestMap.set(c.char, c.score);
+  }
+
+  // Deskew single/compact clusters using line slant (or cluster slant) to fix slanted l/t/e/a/y/W/k
+  let useShear = line.lineSlant;
+  if (Math.abs(useShear) < 0.06 && box.h >= H * 0.45) {
+    const est = estimateAndDeskewCluster(strokes, box.cy);
+    if (Math.abs(est.shear) > 0.06) useShear = est.shear;
+  }
+  if (Math.abs(useShear) > 0.06 && box.h >= H * 0.4) {
+    let dMinX = Infinity, dMinY = Infinity, dMaxX = -Infinity, dMaxY = -Infinity;
+    const deskewPolys = strokes.map((s) =>
+      s.points.map((p) => {
+        const nx = p.x + useShear * (p.y - box.cy);
+        if (nx < dMinX) dMinX = nx;
+        if (p.y < dMinY) dMinY = p.y;
+        if (nx > dMaxX) dMaxX = nx;
+        if (p.y > dMaxY) dMaxY = p.y;
+        return { x: nx, y: p.y };
+      })
+    );
+    const deskewBox: BBox = {
+      minX: dMinX,
+      minY: dMinY,
+      maxX: dMaxX,
+      maxY: dMaxY,
+      w: Math.max(2, dMaxX - dMinX),
+      h: Math.max(2, dMaxY - dMinY),
+      cx: (dMinX + dMaxX) / 2,
+      cy: (dMinY + dMaxY) / 2,
+    };
+    const dSample = extractFeaturesFromPolylines(deskewPolys, deskewBox);
+    const dCands = scoreSampleAgainstTemplates(dSample, deskewBox, line, false, proseBias);
+    for (const c of dCands) {
+      const prev = bestMap.get(c.char) ?? -Infinity;
+      if (c.score > prev) bestMap.set(c.char, c.score);
+    }
+  }
+
+  const mergedCands = Array.from(bestMap.entries())
+    .map(([char, score]) => ({ char, score }))
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 8);
+
   return {
-    cands: scoreSampleAgainstTemplates(sample, box, line),
+    cands: mergedCands.length > 0 ? mergedCands : [{ char: '?', score: 0 }],
     isSmallMark: false,
     isFlatDash: false,
   };
 }
 
-// Estimate dominant horizontal slant (dx/dy) across strokes in a cluster and return deskewed polylines
+// Estimate dominant horizontal slant (dx/dy) using longer stem segments so curves don't false-trigger
 function estimateAndDeskewCluster(
   strokes: Stroke[],
-  cy: number
-): { polys: Array<Array<{ x: number; y: number }>>; minX: number; minY: number; maxX: number; maxY: number } {
-  const slopes: number[] = [];
+  cy: number,
+  fallbackSlant = 0
+): { polys: Array<Array<{ x: number; y: number }>>; minX: number; minY: number; maxX: number; maxY: number; shear: number } {
+  const stemSlopes: number[] = [];
   for (const s of strokes) {
     const pts = s.points;
-    for (let i = 1; i < pts.length; i++) {
-      const dx = pts[i].x - pts[i - 1].x;
-      const dy = pts[i].y - pts[i - 1].y;
-      if (Math.abs(dy) >= 2.5 && Math.abs(dy) >= Math.abs(dx) * 0.8) {
-        // Screen Y increases downward: forward cursive top-right slant means moving down-left (dx/dy < 0)
-        // or moving up-right (dx > 0, dy < 0) => dx / dy is negative for forward slant
+    const step = 2;
+    for (let i = step; i < pts.length; i++) {
+      const dx = pts[i].x - pts[i - step].x;
+      const dy = pts[i].y - pts[i - step].y;
+      if (dy >= 6 && Math.abs(dy) >= Math.abs(dx) * 1.4) {
         const ratio = -dx / dy;
-        if (ratio >= -0.25 && ratio <= 0.65) {
-          slopes.push(ratio);
+        if (ratio >= -0.22 && ratio <= 0.62) {
+          stemSlopes.push(ratio);
         }
       }
     }
   }
 
-  let shear = 0;
-  if (slopes.length >= 4) {
-    slopes.sort((a, b) => a - b);
-    const med = slopes[Math.floor(slopes.length * 0.5)];
+  let shear = fallbackSlant;
+  if (stemSlopes.length >= 6) {
+    stemSlopes.sort((a, b) => a - b);
+    const med = stemSlopes[Math.floor(stemSlopes.length * 0.5)];
     if (Math.abs(med) > 0.08) {
-      shear = Math.max(-0.18, Math.min(0.45, med * 0.85));
+      const est = Math.max(-0.20, Math.min(0.48, med * 0.88));
+      shear = Math.abs(fallbackSlant) > 0.06 ? 0.55 * fallbackSlant + 0.45 * est : est;
+    } else if (Math.abs(fallbackSlant) <= 0.06) {
+      shear = 0;
     }
   }
 
@@ -1328,7 +1740,7 @@ function estimateAndDeskewCluster(
     })
   );
 
-  return { polys, minX, minY, maxX, maxY };
+  return { polys, minX, minY, maxX, maxY, shear };
 }
 
 function slicePolylinesByX(
@@ -1380,32 +1792,39 @@ function slicePolylinesByX(
   return { subPolys, subBox };
 }
 
-// Estimate horizontal x-height body & split wide cursive clusters via slant-deskewed ligature valleys + DP
+// Estimate x-height body & decode wide cursive words via Segmentation-Lattice + Prefix-Trie Beam Search
 function trySplitWideCluster(
   strokes: Stroke[],
   box: BBox,
   line: LineMetrics,
-  wholeCands: CharCandidate[]
+  wholeCands: CharCandidate[],
+  proseLine = true
 ): CharCandidate[][] | null {
-  const roughH = Math.max(18, Math.min(line.lineCapH, box.h));
-  const aspectByLine = box.w / roughH;
-  const aspectByBox = box.w / box.h;
   const topChar = wholeCands[0]?.char || '?';
   const topScore = wholeCands[0]?.score || 0;
 
+  // Never split compact math operators or punctuation symbols (wide clusters > 1.25*H are words, not symbols!)
+  if (box.w <= line.lineCapH * 1.25 && /^[=+\-*/^<>().,?!:;'"|[\]{}]$/.test(topChar) && topScore >= 0.55) {
+    return null;
+  }
+
+  const roughH = Math.max(18, Math.max(box.h, line.lineCapH * 0.68));
+  const aspectByLine = box.w / roughH;
+  const aspectByBox = box.w / box.h;
+
   // Preserve naturally wide single letters (W, w, M, m) when they match cleanly
   const naturallyWide = /^[WwMm]$/.test(topChar);
-  if (aspectByBox < 0.85 && aspectByLine < 0.92) return null;
-  if (aspectByBox < 1.18 && aspectByLine < 1.22 && topScore >= 0.74) return null;
-  if (naturallyWide && aspectByLine < 1.85 && topScore >= 0.72) return null;
-  if (!naturallyWide && aspectByLine < 1.45 && topScore >= 0.82) return null;
+  if (aspectByBox < 0.85 && aspectByLine < 0.88) return null;
+  if (aspectByBox < 1.1 && aspectByLine < 1.08 && topScore >= 0.72) return null;
+  if (naturallyWide && aspectByBox < 1.55 && topScore >= 0.58) return null;
+  if (!naturallyWide && aspectByLine < 1.38 && topScore >= 0.82) return null;
 
-  const { polys, minX, minY, maxX, maxY } = estimateAndDeskewCluster(strokes, box.cy);
+  const { polys, minX, minY, maxX, maxY } = estimateAndDeskewCluster(strokes, box.cy, line.lineSlant);
   const dW = Math.max(4, maxX - minX);
   const dH = Math.max(4, maxY - minY);
 
-  // Build 2D occupancy grid (bins x vRows) to find x-height body band AND ligature valleys
-  const bins = Math.min(300, Math.max(28, Math.ceil(dW / 2)));
+  // Build 2D occupancy grid (bins x vRows)
+  const bins = Math.min(360, Math.max(32, Math.ceil(dW / 2)));
   const vRows = 28;
   const binW = dW / bins;
   const occ = new Uint8Array(bins * vRows);
@@ -1427,26 +1846,48 @@ function trySplitWideCluster(
     }
   }
 
-  // Compute the true x-height body span from rows active across >= 42% of horizontal bins
-  // (all letters pass through the x-height band, whereas multiple ascenders like h/l/l only hit ~25-35%)
-  let coreTopRow = vRows;
-  let coreBotRow = -1;
-  const rowThresh = Math.max(3, Math.floor(bins * 0.42));
-  for (let y = 0; y < vRows; y++) {
-    let rowHits = 0;
-    for (let x = 0; x < bins; x++) {
-      if (occ[y * bins + x]) rowHits++;
+  // Estimate true x-height body span from non-connector columns (ignores thin baseline tails & tall ascenders)
+  const bodyColTops: number[] = [];
+  const bodyColBots: number[] = [];
+  for (let x = 0; x < bins; x++) {
+    let filledRows = 0;
+    let transitions = 0;
+    let inInk = false;
+    let colMinR = vRows;
+    let colMaxR = -1;
+    for (let y = 0; y < vRows; y++) {
+      const on = occ[y * bins + x] === 1;
+      if (on) {
+        filledRows++;
+        if (y < colMinR) colMinR = y;
+        if (y > colMaxR) colMaxR = y;
+      }
+      if (on && !inInk) transitions++;
+      inInk = on;
     }
-    if (rowHits >= rowThresh) {
-      if (y < coreTopRow) coreTopRow = y;
-      if (y > coreBotRow) coreBotRow = y;
+    if (filledRows > 0) {
+      const spanFrac = (colMaxR - colMinR + 1) / vRows;
+      if (spanFrac >= 0.32 || transitions >= 2) {
+        bodyColTops.push(colMinR);
+        bodyColBots.push(colMaxR);
+      }
     }
   }
+  bodyColTops.sort((a, b) => a - b);
+  bodyColBots.sort((a, b) => a - b);
   const coreSpanH =
-    coreBotRow > coreTopRow ? ((coreBotRow - coreTopRow + 1) / vRows) * dH : roughH * 0.6;
-  const xBodyH = Math.max(16, Math.min(roughH, Math.max(coreSpanH * 1.15, roughH * 0.44)));
+    bodyColTops.length >= 6 && bodyColBots.length >= 6
+      ? ((bodyColBots[Math.floor(bodyColBots.length * 0.72)] -
+          bodyColTops[Math.floor(bodyColTops.length * 0.42)] +
+          1) /
+          vRows) *
+        dH
+      : line.lineXHeight;
+  const xBodyH = Math.max(
+    18,
+    Math.min(line.lineCapH * 0.90, Math.max(line.lineXHeight * 0.95, coreSpanH))
+  );
 
-  // Score each column for how likely it is to be an inter-letter ligature cut (LOWER = better cut!)
   const valleyCost = new Float32Array(bins);
   for (let x = 0; x < bins; x++) {
     let filledRows = 0;
@@ -1465,153 +1906,243 @@ function trySplitWideCluster(
       inInk = on;
     }
     if (filledRows === 0) {
-      valleyCost[x] = 0; // Pure white-space gap inside cluster!
+      valleyCost[x] = 0;
     } else {
       const spanFrac = (colMaxR - colMinR + 1) / vRows;
-      // Penalize loops (transitions >= 2) and tall vertical stems (spanFrac > 0.36)
+      const isLowerLigature = transitions === 1 && spanFrac <= 0.24 && colMinR >= Math.floor(vRows * 0.42);
       const loopPenalty = Math.max(0, transitions - 1) * 4.5;
       const stemPenalty = spanFrac > 0.36 ? (spanFrac - 0.36) * 9.0 : 0;
-      valleyCost[x] = 0.55 + filledRows * 0.22 + spanFrac * 2.2 + loopPenalty + stemPenalty;
+      valleyCost[x] = isLowerLigature
+        ? 0.28 + spanFrac * 1.1
+        : 0.65 + filledRows * 0.22 + spanFrac * 2.2 + loopPenalty + stemPenalty;
     }
   }
 
-  const minCharBins = Math.max(4, Math.round((xBodyH * 0.45) / binW));
-  const maxCharBins = Math.max(minCharBins + 4, Math.round((xBodyH * 1.35) / binW));
-  const targetStepBins = Math.max(minCharBins + 2, Math.round((xBodyH * 0.92) / binW));
-
-  const cuts: number[] = [0];
-  let cursor = minCharBins;
-
-  while (bins - cuts[cuts.length - 1] > maxCharBins && cursor < bins - minCharBins) {
-    const winStart = Math.max(cuts[cuts.length - 1] + minCharBins, cursor);
-    const winEnd = Math.min(bins - minCharBins, cuts[cuts.length - 1] + maxCharBins);
-    if (winEnd <= winStart) break;
-
-    let bestBin = -1;
-    let bestCost = Infinity;
-    for (let b = winStart; b <= winEnd; b++) {
-      const smoothed =
-        valleyCost[b] +
-        0.35 * (valleyCost[b - 1] ?? valleyCost[b]) +
-        0.35 * (valleyCost[b + 1] ?? valleyCost[b]);
-      const distFromTarget =
-        Math.abs(b - (cuts[cuts.length - 1] + targetStepBins)) / Math.max(1, targetStepBins);
-      const cost = smoothed + distFromTarget * 0.05;
-      if (cost < bestCost) {
-        bestCost = cost;
-        bestBin = b;
-      }
-    }
-
-    const remBins = bins - cuts[cuts.length - 1];
-    const acceptCut =
-      bestBin > 0 &&
-      (remBins > maxCharBins * 1.05 ? bestCost <= 7.2 || dW > xBodyH * 1.45 : bestCost <= 5.2);
-
-    if (acceptCut) {
-      cuts.push(bestBin);
-      cursor = bestBin + minCharBins;
-    } else {
-      cursor = winStart + Math.max(2, Math.round(minCharBins * 0.5));
-    }
-  }
-  cuts.push(bins);
-
-  if (cuts.length <= 2) return null;
-
-  // Score single atomic slices AND adjacent 2-slice merges via 1D Dynamic Programming
-  // so wide cursive letters (m, w, u, n, a, o, d, h) aren't accidentally left split!
-  const k = cuts.length - 1;
-  const forbidNonLetters = dW > xBodyH * 1.4 || k >= 3;
-  const atomicCands: Array<{ cands: CharCandidate[]; aspect: number } | null> = [];
-  for (let idx = 0; idx < k; idx++) {
-    const xMin = minX + cuts[idx] * binW;
-    const xMax = minX + cuts[idx + 1] * binW;
-    const sliced = slicePolylinesByX(polys, xMin, xMax);
-    if (!sliced) {
-      atomicCands.push(null);
-    } else {
-      const sample = extractFeaturesFromPolylines(sliced.subPolys, sliced.subBox);
-      atomicCands.push({
-        cands: scoreSampleAgainstTemplates(sample, sliced.subBox, line, forbidNonLetters),
-        aspect: sliced.subBox.w / xBodyH,
-      });
-    }
+  // Priority-ordered local-minimum cut lattice (NMS on deepest valleys so narrow letters are never skipped!)
+  const minCutSep = Math.max(2, Math.round((xBodyH * 0.28) / binW));
+  const smoothedCost = new Float32Array(bins);
+  for (let x = 0; x < bins; x++) {
+    smoothedCost[x] =
+      valleyCost[x] +
+      0.3 * (valleyCost[x - 1] ?? valleyCost[x]) +
+      0.3 * (valleyCost[x + 1] ?? valleyCost[x]);
   }
 
-  const dpScore = new Float32Array(k + 1).fill(-Infinity);
-  const dpChoice: Array<{ take: 1 | 2; cands: CharCandidate[] } | null> = Array(k + 1).fill(null);
-  dpScore[0] = 0;
-
-  for (let i = 0; i < k; i++) {
-    if (!Number.isFinite(dpScore[i])) continue;
-
-    // Option 1: take single slice i
-    const a1 = atomicCands[i];
-    if (a1) {
-      const s1 = (a1.cands[0]?.score || 0) + (a1.aspect >= 0.35 && a1.aspect <= 1.45 ? 0.04 : -0.04);
-      if (dpScore[i] + s1 > dpScore[i + 1]) {
-        dpScore[i + 1] = dpScore[i] + s1;
-        dpChoice[i + 1] = { take: 1, cands: a1.cands };
-      }
-    } else if (dpScore[i] > dpScore[i + 1]) {
-      dpScore[i + 1] = dpScore[i];
-      dpChoice[i + 1] = { take: 1, cands: [] };
+  const localMins: Array<{ b: number; cost: number }> = [];
+  for (let b = minCutSep; b <= bins - minCutSep; b++) {
+    if (smoothedCost[b] <= smoothedCost[b - 1] && smoothedCost[b] <= smoothedCost[b + 1]) {
+      localMins.push({ b, cost: smoothedCost[b] });
     }
+  }
+  localMins.sort((a, b) => a.cost - b.cost);
 
-    // Option 2: merge slices i and i+1 ONLY if at least one slice is a genuinely narrow fragment (< 0.48 xBodyH)
-    if (i + 1 < k) {
-      const xMin = minX + cuts[i] * binW;
-      const xMax = minX + cuts[i + 2] * binW;
-      const mergedW = xMax - xMin;
-      const aspL = atomicCands[i]?.aspect ?? 0;
-      const aspR = atomicCands[i + 1]?.aspect ?? 0;
-      const sLeft = atomicCands[i]?.cands[0]?.score || 0;
-      const sRight = atomicCands[i + 1]?.cands[0]?.score || 0;
-      const isNarrowFragment =
-        Math.min(aspL, aspR) < 0.48 || Math.min(sLeft, sRight) < 0.54;
-      if (isNarrowFragment && mergedW <= xBodyH * 1.65) {
-        const sliced2 = slicePolylinesByX(polys, xMin, xMax);
-        if (sliced2) {
-          const sample2 = extractFeaturesFromPolylines(sliced2.subPolys, sliced2.subBox);
-          const cands2 = scoreSampleAgainstTemplates(sample2, sliced2.subBox, line, forbidNonLetters);
-          const top2Char = cands2[0]?.char || '?';
-          const top2Score = cands2[0]?.score || 0;
-          const singleAvg = (sLeft + sRight) / 2;
-          const isWideGlyph = /^[mwMW]$/.test(top2Char);
-          if (
-            top2Score >= 0.74 &&
-            top2Score > Math.max(sLeft, sRight) + 0.04 &&
-            ((isWideGlyph && top2Score + 0.04 > singleAvg) ||
-              (/^[mwMWunoadh]$/.test(top2Char) && top2Score > singleAvg + 0.1))
-          ) {
-            const pairEquivalent = dpScore[i] + top2Score * 2 + 0.04;
-            if (pairEquivalent > dpScore[i + 2]) {
-              dpScore[i + 2] = pairEquivalent;
-              dpChoice[i + 2] = { take: 2, cands: cands2 };
+  const chosen: number[] = [0, bins];
+  for (const m of localMins) {
+    if (chosen.every((c) => Math.abs(c - m.b) >= minCutSep)) {
+      chosen.push(m.b);
+    }
+  }
+  chosen.sort((a, b) => a - b);
+
+  // Fill any overly wide inter-cut span (> 0.85 * xBodyH) with the lowest-cost intermediate valley
+  const maxSpanBins = Math.max(minCutSep * 2, Math.round((xBodyH * 0.85) / binW));
+  let guard = 0;
+  while (guard++ < 32) {
+    let inserted = false;
+    for (let k = 0; k < chosen.length - 1; k++) {
+      if (chosen[k + 1] - chosen[k] > maxSpanBins) {
+        const lo = chosen[k] + minCutSep;
+        const hi = chosen[k + 1] - minCutSep;
+        if (lo <= hi) {
+          let bestB = lo;
+          let bestC = Infinity;
+          for (let b = lo; b <= hi; b++) {
+            if (smoothedCost[b] < bestC) {
+              bestC = smoothedCost[b];
+              bestB = b;
             }
           }
+          chosen.splice(k + 1, 0, bestB);
+          inserted = true;
+          break;
         }
       }
     }
+    if (!inserted) break;
   }
 
-  const splitResults: CharCandidate[][] = [];
-  let back = k;
-  while (back > 0 && dpChoice[back]) {
-    const ch = dpChoice[back]!;
-    if (ch.cands.length > 0) splitResults.unshift(ch.cands);
-    back -= ch.take;
+  const candidateCuts = chosen;
+  const C = candidateCuts.length;
+  if (C <= 2) return null;
+
+  // Lazy memoized segment scoring for valid glyph-width edges (i -> j) in the cut lattice
+  const minSegW = xBodyH * 0.28;
+  const maxSegW = xBodyH * 2.65;
+  const forbidNonLetters = (proseLine || dW > xBodyH * 1.22) && (dW > xBodyH * 1.22 || C >= 4);
+  const segCache = new Map<string, { cands: CharCandidate[]; aspect: number } | null>();
+
+  const getSeg = (i: number, j: number) => {
+    const key = `${i}:${j}`;
+    const hit = segCache.get(key);
+    if (hit !== undefined) return hit;
+
+    const xMin = minX + candidateCuts[i] * binW;
+    const xMax = minX + candidateCuts[j] * binW;
+    const segW = xMax - xMin;
+    if (segW < minSegW || segW > maxSegW) {
+      segCache.set(key, null);
+      return null;
+    }
+    const sliced = slicePolylinesByX(polys, xMin, xMax);
+    if (!sliced) {
+      segCache.set(key, null);
+      return null;
+    }
+    const sample = extractFeaturesFromPolylines(sliced.subPolys, sliced.subBox);
+    const val = {
+      cands: scoreSampleAgainstTemplates(sample, sliced.subBox, line, forbidNonLetters, true, true),
+      aspect: sliced.subBox.w / xBodyH,
+    };
+    segCache.set(key, val);
+    return val;
+  };
+
+  // Path 1: Free DP across lattice (regularized gently per segment count so whole letters beat over-cuts)
+  const dpScore = new Float32Array(C).fill(-Infinity);
+  const dpPrev: Array<{ from: number; cands: CharCandidate[] } | null> = Array(C).fill(null);
+  dpScore[0] = 0;
+
+  for (let i = 0; i < C - 1; i++) {
+    if (!Number.isFinite(dpScore[i])) continue;
+    for (let j = i + 1; j < Math.min(C, i + 9); j++) {
+      const seg = getSeg(i, j);
+      if (!seg) continue;
+      const topC = seg.cands[0]?.char || '?';
+      const topS = seg.cands[0]?.score || 0;
+      const spanSteps = j - i;
+      const widthBonus =
+        seg.aspect >= 0.50 && seg.aspect <= 1.75
+          ? 0.04
+          : /^[mwMW]$/.test(topC) && seg.aspect <= 2.35
+          ? 0.05
+          : -0.05;
+      // Normalize over spans so whole cursive glyph beats broken half-glyphs
+      const edgeGain = (topS + widthBonus) * spanSteps - 0.06;
+      if (dpScore[i] + edgeGain > dpScore[j]) {
+        dpScore[j] = dpScore[i] + edgeGain;
+        dpPrev[j] = { from: i, cands: seg.cands };
+      }
+    }
   }
 
-  if (splitResults.length <= 1) return null;
+  const freeResults: CharCandidate[][] = [];
+  let cursor = C - 1;
+  while (cursor > 0 && dpPrev[cursor]) {
+    const p = dpPrev[cursor]!;
+    freeResults.unshift(p.cands);
+    cursor = p.from;
+  }
 
+  // Path 2: Prefix-Trie Lexicon Beam Search directly on the Cut Lattice (solves cursive words globally!)
+  const { set: lexSet, prefixSet } = getLexicon();
+  interface LatticeBeam {
+    cutIdx: number;
+    word: string;
+    score: number;
+    chars: CharCandidate[][];
+  }
+
+  if (dW > xBodyH * 1.15 && C <= 96) {
+    const beamsByCut: Map<number, LatticeBeam[]> = new Map([[0, [{ cutIdx: 0, word: '', score: 0, chars: [] }]]]);
+    const completed: LatticeBeam[] = [];
+
+    for (let i = 0; i < C - 1; i++) {
+      const activeBeams = beamsByCut.get(i);
+      if (!activeBeams || activeBeams.length === 0) continue;
+
+      for (let j = i + 1; j < Math.min(C, i + 9); j++) {
+        const seg = getSeg(i, j);
+        if (!seg) continue;
+        const alphaOpts = expandAlphaOptions(seg.cands, 10);
+        if (alphaOpts.length === 0) continue;
+
+        const spanSteps = j - i;
+        const bucket = beamsByCut.get(j) || [];
+        for (const b of activeBeams) {
+          for (const opt of alphaOpts) {
+            const nextWord = b.word + opt.char;
+            if (!prefixSet.has(nextWord)) continue;
+
+            // Calibrated cursive per-letter aspect discipline (accounts for entry/exit connector tails)
+            const isMW = opt.char === 'm' || opt.char === 'w';
+            const isNarrow = /^[iltfjr]$/.test(opt.char);
+            let widthAdj = 0;
+            if (isMW) {
+              if (seg.aspect < 0.85) widthAdj = -(0.85 - seg.aspect) * 0.25;
+              else if (seg.aspect > 2.40) widthAdj = -(seg.aspect - 2.40) * 0.20;
+              else if (seg.aspect >= 1.05 && seg.aspect <= 2.25) widthAdj = 0.025;
+            } else if (isNarrow) {
+              if (seg.aspect > 1.40) widthAdj = -(seg.aspect - 1.40) * 0.22;
+              else if (seg.aspect >= 0.34 && seg.aspect <= 1.24) widthAdj = 0.015;
+            } else {
+              if (seg.aspect > 1.88) widthAdj = -(seg.aspect - 1.88) * 0.22;
+              else if (seg.aspect < 0.48) widthAdj = -(0.48 - seg.aspect) * 0.18;
+              else if (seg.aspect >= 0.62 && seg.aspect <= 1.72) widthAdj = 0.02;
+            }
+
+            const nextScore = b.score + (opt.score + widthAdj) * spanSteps;
+            const nextNode: LatticeBeam = {
+              cutIdx: j,
+              word: nextWord,
+              score: nextScore,
+              chars: [
+                ...b.chars,
+                [{ char: opt.char, score: opt.score }, ...seg.cands.filter((c) => c.char.toLowerCase() !== opt.char).slice(0, 3)],
+              ],
+            };
+            if (j === C - 1) {
+              if (isInLexicon(nextWord, lexSet)) {
+                completed.push({
+                  ...nextNode,
+                  score: nextScore + wordFrequencyBonus(nextWord) * Math.max(1, (C - 1) * 0.16),
+                });
+              }
+            } else {
+              bucket.push(nextNode);
+            }
+          }
+        }
+        if (bucket.length > 0) {
+          bucket.sort((a, b) => b.score - a.score);
+          const deduped: LatticeBeam[] = [];
+          const seenWords = new Set<string>();
+          for (const node of bucket) {
+            if (seenWords.has(node.word)) continue;
+            seenWords.add(node.word);
+            deduped.push(node);
+            if (deduped.length >= 220) break;
+          }
+          beamsByCut.set(j, deduped);
+        }
+      }
+    }
+
+    if (completed.length > 0) {
+      completed.sort((a, b) => b.score - a.score);
+      const bestLex = completed[0];
+      const freeScore = Number.isFinite(dpScore[C - 1]) ? dpScore[C - 1] : 0;
+      if (bestLex.chars.length >= 2 && bestLex.score >= freeScore - 0.30 * C) {
+        return bestLex.chars;
+      }
+    }
+  }
+
+  if (freeResults.length <= 1) return null;
   const avgSplitScore =
-    splitResults.reduce((acc, cs) => acc + (cs[0]?.score || 0), 0) / splitResults.length;
+    freeResults.reduce((acc, cs) => acc + (cs[0]?.score || 0), 0) / freeResults.length;
 
-  // Always prefer multi-letter split for wide cursive words unless whole word is already a high-confidence single glyph
-  if (dW > xBodyH * 1.45 || avgSplitScore >= topScore - 0.1 || topScore < 0.78) {
-    return splitResults;
+  if (dW > xBodyH * 1.55 || avgSplitScore >= topScore - 0.1 || topScore < 0.78) {
+    return freeResults;
   }
   return null;
 }
@@ -1621,7 +2152,7 @@ function trySplitWideCluster(
 function editDistance(a: string, b: string): number {
   const m = a.length;
   const n = b.length;
-  if (Math.abs(m - n) > 2) return 99;
+  if (Math.abs(m - n) > 4) return 99;
   const dp: number[] = Array(n + 1).fill(0);
   for (let j = 0; j <= n; j++) dp[j] = j;
   for (let i = 1; i <= m; i++) {
@@ -1637,24 +2168,8 @@ function editDistance(a: string, b: string): number {
   return dp[n];
 }
 
-// Deduplicate bicameral twins (e.g. 'O' and 'o') when generating candidate beams for words
-function uniqueLowerOptions(cands: CharCandidate[], limit = 4): CharCandidate[] {
-  const seen = new Set<string>();
-  const out: CharCandidate[] = [];
-  for (const c of cands) {
-    const key = c.char.toLowerCase();
-    if (!seen.has(key)) {
-      seen.add(key);
-      out.push(c);
-      if (out.length >= limit) break;
-    }
-  }
-  return out;
-}
-
 function disambiguateNumericOrAlpha(token: string): string {
   if (!token) return token;
-  // Count clear letters vs clear digits
   const letters = (token.match(/[a-zA-Z]/g) || []).length;
   const digits = (token.match(/[0-9]/g) || []).length;
   const hasMathOp = /[+\-*/=()]/.test(token);
@@ -1668,7 +2183,6 @@ function disambiguateNumericOrAlpha(token: string): string {
   }
 
   if (letters >= 2 && digits <= 2 && !hasMathOp) {
-    // Convert stray digit confusions inside alphabetical words
     return token
       .replace(/0/g, 'o')
       .replace(/1/g, 'l')
@@ -1684,8 +2198,8 @@ function fixWordCasing(
   firstCharTall: boolean,
   mostlyUpperRaw: boolean
 ): string {
-  if (!/^[a-zA-Z]+$/.test(word)) return word;
-  if (mostlyUpperRaw && word.length <= 4) {
+  if (!/^[a-zA-Z][a-zA-Z']*$/.test(word)) return word;
+  if (mostlyUpperRaw && word.length <= 4 && !word.includes("'")) {
     return word.toUpperCase();
   }
   if (firstCharTall) {
@@ -1694,10 +2208,77 @@ function fixWordCasing(
   return word.toLowerCase();
 }
 
+// Map classic OCR digit/symbol/case confusions back to plausible letters for English word matching
+const OCR_CONFUSION_MAP: Record<string, string[]> = {
+  '0': ['o', 'a', 'd'],
+  '1': ['l', 'i', 't'],
+  '/': ['l', 'i', 'y'],
+  '(': ['c', 'k', 'l'],
+  ')': ['j', 'l', 'i'],
+  '[': ['c', 'l'],
+  '|': ['l', 'i'],
+  '2': ['z'],
+  '4': ['y', 'a', 'g'],
+  '5': ['s'],
+  '6': ['b', 'g'],
+  '8': ['e', 'b', 'g'],
+  '9': ['g', 'q', 'a'],
+  '+': ['t', 'x'],
+  'u': ['u', 'n'],
+  'n': ['n', 'u', 'm'],
+  'p': ['p', 'n', 'r'],
+  'g': ['g', 'a', 'e', 'q'],
+  'k': ['k', 'w', 'h'],
+  'i': ['i', 'n', 'l'],
+  'l': ['l', 'i', 't'],
+};
+
+function expandAlphaOptions(cands: CharCandidate[], limit = 7): CharCandidate[] {
+  const scores = new Map<string, number>();
+  for (const c of cands) {
+    const ch = c.char.toLowerCase();
+    if (/^[a-z]$/.test(ch)) {
+      scores.set(ch, Math.max(scores.get(ch) ?? -Infinity, c.score));
+    }
+    const alts = OCR_CONFUSION_MAP[c.char] || OCR_CONFUSION_MAP[ch];
+    if (alts) {
+      alts.forEach((alt, idx) => {
+        const penalty = /^[0-9/()+|[]$/.test(c.char) ? 0.04 + idx * 0.035 : 0.1 + idx * 0.045;
+        scores.set(alt, Math.max(scores.get(alt) ?? -Infinity, c.score - penalty));
+      });
+    }
+  }
+  return Array.from(scores.entries())
+    .map(([char, score]) => ({ char, score }))
+    .sort((a, b) => b.score - a.score)
+    .slice(0, limit);
+}
+
+function trySplitMergedLexiconWord(word: string, lexicon: Set<string>): string | null {
+  if (word.length < 4 || !/^[a-z]+$/.test(word)) return null;
+  let bestSplit: [string, string] | null = null;
+  let bestScore = -1;
+  for (let i = 1; i <= word.length - 2; i++) {
+    const left = word.slice(0, i);
+    const right = word.slice(i);
+    if (isInLexicon(left, lexicon) && isInLexicon(right, lexicon)) {
+      const s = Math.min(left.length, right.length) + (left === 'a' || left === 'i' || left === 'is' ? 0.5 : 0);
+      if (s > bestScore) {
+        bestScore = s;
+        bestSplit = [left, right];
+      }
+    }
+  }
+  if (bestSplit) return `${bestSplit[0]} ${bestSplit[1]}`;
+  return null;
+}
+
 function refineWordWithLexicon(
   wordClusters: ClusterInfo[],
   charCandidates: CharCandidate[][],
-  line: LineMetrics
+  line: LineMetrics,
+  proseLine = false,
+  isSentenceStart = false
 ): string {
   if (charCandidates.length === 0) return '';
 
@@ -1707,12 +2288,26 @@ function refineWordWithLexicon(
   let start = 0;
   let end = charCandidates.length - 1;
 
-  while (start <= end && /^[('"-]$/.test(charCandidates[start][0]?.char || '')) {
+  const isLeadPunct = (ch: string, idx: number): boolean => {
+    if (/^['"-]$/.test(ch)) return true;
+    // Only strip '(' if the cluster is genuinely small/punct or matching ')' exists, NOT when '(' is misread 'k'
+    if (ch === '(' && charCandidates.length > 1) {
+      const alts = charCandidates[idx].map((c) => c.char.toLowerCase());
+      return !alts.some((a) => a === 'k' || a === 'c');
+    }
+    return false;
+  };
+
+  while (start <= end && isLeadPunct(charCandidates[start][0]?.char || '', start)) {
     leadPunct += charCandidates[start][0].char;
     start++;
   }
   while (end >= start && /^[.,?!:;)'"-]$/.test(charCandidates[end][0]?.char || '')) {
-    trailPunct = charCandidates[end][0].char + trailPunct;
+    const ch = charCandidates[end][0].char;
+    if (ch === ')' && charCandidates[end].some((c) => c.char.toLowerCase() === 'j' || c.char.toLowerCase() === 'l')) {
+      break;
+    }
+    trailPunct = ch + trailPunct;
     end--;
   }
 
@@ -1722,34 +2317,110 @@ function refineWordWithLexicon(
 
   const coreCands = charCandidates.slice(start, end + 1);
   const rawCore = coreCands.map((c) => c[0]?.char || '').join('');
-  const firstCluster = wordClusters[0];
-  const firstCharTall = firstCluster
-    ? (firstCluster.box.h >= line.lineCapH * 0.72 &&
-        firstCluster.box.minY < line.capTopY + line.lineCapH * 0.25 &&
-        /^[A-Z]/.test(rawCore[0] || '')) ||
-      /^[A-Z]/.test(rawCore[0] || '')
-    : false;
+  const unsplitFirstCluster = wordClusters.length === charCandidates.length ? wordClusters[start] : null;
+  const firstBands = unsplitFirstCluster
+    ? localLineBands(line, unsplitFirstCluster.box.cx)
+    : { capTopY: line.capTopY, baselineY: line.baselineY };
+
+  const shouldCapitalizeWord = (wordStr: string): boolean => {
+    if (!unsplitFirstCluster || !wordStr) return false;
+    const chLower = wordStr[0].toLowerCase();
+    const chUpper = chLower.toUpperCase();
+    if (!/^[a-z]$/.test(chLower)) return false;
+    const upperCand = unsplitFirstCluster.cands.find((c) => c.char === chUpper);
+    const lowerCand = unsplitFirstCluster.cands.find((c) => c.char === chLower);
+    const hasDistinctUpper = /[abdefghijlmnqrt]/.test(chLower);
+    const isTall =
+      unsplitFirstCluster.box.minY <= firstBands.capTopY + line.lineCapH * 0.12 &&
+      unsplitFirstCluster.box.h >= line.lineCapH * 0.85;
+
+    if (hasDistinctUpper) {
+      // For natural lowercase ascenders (b,d,f,h,l,t) height alone proves nothing: require shape evidence
+      const isNaturalAsc = /[bdfhklt]/.test(chLower);
+      if (upperCand && (!lowerCand || upperCand.score >= lowerCand.score - (isSentenceStart ? 0.03 : isNaturalAsc ? 0.002 : 0.015))) {
+        return unsplitFirstCluster.box.h >= line.lineCapH * 0.72;
+      }
+      return Boolean(isSentenceStart && upperCand && upperCand.score >= (lowerCand?.score ?? 0) - 0.045);
+    }
+
+    // Visually similar caps/lowercase (c, o, p, s, u, v, w, x, y, z): judge primarily by cap-height & top placement
+    if (isSentenceStart && unsplitFirstCluster.box.h >= line.lineCapH * 0.80) return true;
+    const otherXClusters = wordClusters
+      .slice(start + 1)
+      .filter((c) => /^[acemnorsuvwxz]$/.test((c.cands[0]?.char || '').toLowerCase()));
+    const otherXHeights = otherXClusters.map((c) => c.box.h).sort((a, b) => a - b);
+    const otherXTops = otherXClusters.map((c) => c.box.minY).sort((a, b) => a - b);
+    const medOtherX = otherXHeights.length > 0 ? otherXHeights[Math.floor(otherXHeights.length / 2)] : 0;
+    const medOtherTop = otherXTops.length > 0 ? otherXTops[Math.floor(otherXTops.length / 2)] : 0;
+    const clearlyTallerThanRest = medOtherX > 0 ? unsplitFirstCluster.box.h >= medOtherX * 1.14 : isTall;
+    const clearlyHigherTop = medOtherTop > 0 ? unsplitFirstCluster.box.minY <= medOtherTop - Math.max(3, line.lineCapH * 0.06) : isTall;
+    return isTall && (clearlyTallerThanRest || clearlyHigherTop) && Boolean(upperCand && upperCand.score >= (lowerCand?.score ?? 0) - 0.025);
+  };
+
+  const firstCharTall = shouldCapitalizeWord(rawCore);
   const upperRawCount = (rawCore.match(/[A-Z]/g) || []).length;
   const mostlyUpperRaw =
     rawCore.length >= 2 &&
     upperRawCount >= Math.ceil(rawCore.length * 0.75) &&
     wordClusters.every((c) => c.box.h >= line.lineCapH * 0.74);
 
-  // Keep pure math expressions or numbers intact (with numeric disambiguation)
-  if (/^[0-9+\-*/=().]+$/.test(rawCore) || /[0-9].*[+\-*/=]/.test(rawCore)) {
+  // Keep math expressions, formulas, and numbers intact (never pass formulas through English word lexicon)
+  const hasMathOperator = /[=+\-*^<>()]/.test(rawCore) || (/[0-9]/.test(rawCore) && /\//.test(rawCore));
+  const isPureNumericOrMath =
+    /^[0-9+\-*/^=().<>]+$/.test(rawCore) ||
+    (hasMathOperator && (!proseLine || /[0-9^=+]/.test(rawCore)));
+  if (isPureNumericOrMath) {
     return leadPunct + disambiguateNumericOrAlpha(rawCore) + trailPunct;
   }
 
-  const normalizedCore = disambiguateNumericOrAlpha(rawCore);
+  // Standalone multi-digit numbers in prose lines (e.g. "100", "25", "10") where all digits are cap-height
+  if (wordClusters.length === charCandidates.length && coreCands.length >= 2) {
+    const coreClusters = wordClusters.slice(start, end + 1);
+    const allCapHeight = coreClusters.every((cl) => cl.box.h >= line.lineCapH * 0.76);
+    if (allCapHeight) {
+      let allHaveCloseDigit = true;
+      let digitStr = '';
+      for (const cs of coreCands) {
+        const topS = cs[0]?.score ?? 0;
+        const dCand = cs.find((c) => /^[0-9]$/.test(c.char) && c.score >= topS - 0.09);
+        if (!dCand) {
+          allHaveCloseDigit = false;
+          break;
+        }
+        digitStr += dCand.char;
+      }
+      if (allHaveCloseDigit) {
+        return leadPunct + digitStr + trailPunct;
+      }
+    }
+  }
+
+  // Standalone 1-char word on prose line: resolve 'l'/'/'/'1'/'I' to 'I', keep 'a'
+  if (coreCands.length === 1 && proseLine) {
+    const c0 = rawCore.toLowerCase();
+    if (c0 === 'l' || c0 === '/' || c0 === '1' || c0 === '|' || c0 === 'i') {
+      return leadPunct + 'I' + trailPunct;
+    }
+  }
+
+  const normalizedCore = disambiguateNumericOrAlpha(
+    rawCore
+      .replace(/\//g, 'l')
+      .replace(/\(/g, 'k')
+      .replace(/4/g, 'y')
+      .replace(/9/g, 'g')
+      .replace(/8/g, 'e')
+      .replace(/6/g, 'b')
+  );
   const lowerRaw = normalizedCore.toLowerCase();
   const { set: lexicon, byLen } = getLexicon();
 
-  if (lexicon.has(lowerRaw)) {
-    return leadPunct + fixWordCasing(normalizedCore, firstCharTall, mostlyUpperRaw) + trailPunct;
+  if (isInLexicon(lowerRaw, lexicon)) {
+    return leadPunct + fixWordCasing(normalizedCore, shouldCapitalizeWord(normalizedCore), mostlyUpperRaw) + trailPunct;
   }
 
-  // Beam search over top distinct-letter candidates (width 96) to find highest-scoring lexicon match
-  if (coreCands.length >= 2 && coreCands.length <= 14) {
+  // Beam search over top alpha + confusion-mapped candidates (width 128) with COMMON_WORDS tie-break
+  if (coreCands.length >= 2 && coreCands.length <= 16) {
     interface BeamNode {
       str: string;
       score: number;
@@ -1757,66 +2428,92 @@ function refineWordWithLexicon(
     let beam: BeamNode[] = [{ str: '', score: 0 }];
 
     for (let i = 0; i < coreCands.length; i++) {
-      const opts = uniqueLowerOptions(coreCands[i], 6);
+      const chRaw = coreCands[i][0]?.char || '';
+      const opts =
+        chRaw === "'" && i > 0 && i < coreCands.length - 1
+          ? [{ char: "'", score: 0.92 }]
+          : expandAlphaOptions(coreCands[i], 7);
+      if (opts.length === 0) {
+        opts.push({ char: (lowerRaw[i] || 'a').toLowerCase(), score: 0.2 });
+      }
       const next: BeamNode[] = [];
       for (const b of beam) {
         for (const o of opts) {
-          const ch = o.char
-            .replace('0', 'o')
-            .replace('1', 'l')
-            .replace('5', 's')
-            .replace('2', 'z')
-            .toLowerCase();
-          next.push({ str: b.str + ch, score: b.score + o.score });
+          next.push({ str: b.str + o.char, score: b.score + o.score });
         }
       }
       next.sort((a, b) => b.score - a.score);
-      beam = next.slice(0, 96);
+      beam = next.slice(0, 128);
     }
 
     const rawBeamScore = beam.length > 0 ? beam[0].score : 0;
-    for (const node of beam) {
-      if (lexicon.has(node.str) && node.score >= rawBeamScore - 0.28 * coreCands.length) {
-        return leadPunct + fixWordCasing(node.str, firstCharTall, mostlyUpperRaw) + trailPunct;
+    const lexHits = beam
+      .filter((node) => isInLexicon(node.str, lexicon) && node.score >= rawBeamScore - 0.36 * coreCands.length)
+      .map((node) => ({
+        str: node.str,
+        rankScore: node.score + wordFrequencyBonus(node.str) * 0.4,
+      }))
+      .sort((a, b) => b.rankScore - a.rankScore);
+
+    if (lexHits.length > 0) {
+      return leadPunct + fixWordCasing(lexHits[0].str, shouldCapitalizeWord(lexHits[0].str), mostlyUpperRaw) + trailPunct;
+    }
+
+    // Check if any top beam string splits cleanly into two dictionary words (e.g. "whatis" -> "what is")
+    for (const node of beam.slice(0, 16)) {
+      const splitWords = trySplitMergedLexiconWord(node.str, lexicon);
+      if (splitWords && node.score >= rawBeamScore - 0.22 * coreCands.length) {
+        const parts = splitWords.split(' ');
+        parts[0] = fixWordCasing(parts[0], shouldCapitalizeWord(parts[0]), false);
+        return leadPunct + parts.join(' ') + trailPunct;
       }
     }
   }
 
-  // Fuzzy lexicon match: check exact length FIRST, and allow dist 2 for cursive ambiguity when confidence is moderate
+  // Fuzzy lexicon match: check exact length FIRST, then +/- length when confidence is moderate
   if (/^[a-zA-Z]{3,}$/.test(lowerRaw)) {
-    const minCharScore = coreCands.reduce(
-      (min, cs) => Math.min(min, cs[0]?.score ?? 0),
-      1
-    );
-    const maxDist = lowerRaw.length >= 4 && minCharScore < 0.76 ? 2 : 1;
+    const expandedCands = coreCands.map((cs) => expandAlphaOptions(cs, 7));
+    const minCharScore = coreCands.reduce((min, cs) => Math.min(min, cs[0]?.score ?? 0), 1);
+    const maxDist =
+      lowerRaw.length >= 9 && minCharScore < 0.78
+        ? 4
+        : lowerRaw.length >= 7 && minCharScore < 0.78
+        ? 3
+        : lowerRaw.length >= 4 && minCharScore < 0.8
+        ? 2
+        : 1;
     let bestWord: string | null = null;
     let bestDist = maxDist + 1;
     let bestOcrRankScore = -Infinity;
     const lenOrder =
-      minCharScore < 0.72
-        ? [lowerRaw.length, lowerRaw.length + 1, Math.max(2, lowerRaw.length - 1)]
+      minCharScore < 0.78
+        ? lowerRaw.length >= 7
+          ? [lowerRaw.length, lowerRaw.length + 1, Math.max(2, lowerRaw.length - 1), lowerRaw.length - 2, lowerRaw.length - 3, lowerRaw.length + 2]
+          : [lowerRaw.length, lowerRaw.length + 1, Math.max(2, lowerRaw.length - 1)]
         : [lowerRaw.length];
 
     const scoreWordByCands = (w: string): number => {
-      let s = 0;
-      const n = Math.min(w.length, coreCands.length);
+      let s = wordFrequencyBonus(w) * 0.45;
+      const n = Math.min(w.length, expandedCands.length);
       for (let i = 0; i < n; i++) {
-        const hit = coreCands[i].find((c) => c.char.toLowerCase() === w[i]);
-        s += hit ? hit.score : (coreCands[i][0]?.score ?? 0) - 0.35;
+        const hit = expandedCands[i].find((c) => c.char === w[i]);
+        s += hit ? hit.score : (expandedCands[i][0]?.score ?? 0) - 0.35;
       }
       return s;
     };
 
     for (const len of lenOrder) {
+      if (len < 2) continue;
       const bucket = byLen.get(len);
       if (!bucket) continue;
       for (const w of bucket) {
+        if (maxDist >= 3 && w.length < 6 && Math.abs(w.length - lowerRaw.length) >= 2) continue;
         const d = editDistance(lowerRaw, w);
         if (d < bestDist) {
           bestDist = d;
           bestWord = w;
-          bestOcrRankScore = len === coreCands.length ? scoreWordByCands(w) : -1;
-        } else if (d === bestDist && len === coreCands.length) {
+          bestOcrRankScore = scoreWordByCands(w);
+        } else if (d === bestDist) {
           const ocrScore = scoreWordByCands(w);
           if (ocrScore > bestOcrRankScore) {
             bestOcrRankScore = ocrScore;
@@ -1827,9 +2524,16 @@ function refineWordWithLexicon(
       if (bestWord && bestDist === 1 && len === lowerRaw.length) break;
     }
 
-    if (bestWord && bestDist <= maxDist && (bestDist === 1 || minCharScore < 0.72)) {
-      return leadPunct + fixWordCasing(bestWord, firstCharTall, mostlyUpperRaw) + trailPunct;
+    if (bestWord && bestDist <= maxDist && (bestDist === 1 || minCharScore < 0.78)) {
+      return leadPunct + fixWordCasing(bestWord, shouldCapitalizeWord(bestWord), mostlyUpperRaw) + trailPunct;
     }
+  }
+
+  const splitRaw = trySplitMergedLexiconWord(lowerRaw, lexicon);
+  if (splitRaw) {
+    const parts = splitRaw.split(' ');
+    parts[0] = fixWordCasing(parts[0], shouldCapitalizeWord(parts[0]), false);
+    return leadPunct + parts.join(' ') + trailPunct;
   }
 
   return leadPunct + fixWordCasing(normalizedCore, firstCharTall, mostlyUpperRaw) + trailPunct;
@@ -1839,10 +2543,17 @@ function refineWordWithLexicon(
 
 export async function recognizeStrokesOffline(strokes: Stroke[]): Promise<string> {
   if (!strokes || strokes.length === 0) return '';
-
-  // 1. Apply any eraser strokes precisely to pen strokes
   const visiblePenStrokes = applyErasersToPenStrokes(strokes);
   if (visiblePenStrokes.length === 0) return '';
+  const res = await ocrCoordinator.recognizeWithBestNeuralEngine(
+    visiblePenStrokes,
+    recognizeStrokesBuiltIn
+  );
+  return res.text;
+}
+
+export async function recognizeStrokesBuiltIn(visiblePenStrokes: Stroke[]): Promise<string> {
+  if (!visiblePenStrokes || visiblePenStrokes.length === 0) return '';
 
   const allItems = visiblePenStrokes
     .map((s) => ({ stroke: s, box: strokeBox(s) }))
@@ -1850,7 +2561,7 @@ export async function recognizeStrokesOffline(strokes: Stroke[]): Promise<string
 
   if (allItems.length === 0) return '';
 
-  // Estimate typical character body height from non-tiny strokes (70th percentile)
+  // Estimate typical character body height from non-tiny strokes (55th percentile so tall capitals don't inflate it)
   const significantHeights = allItems
     .map((it) => it.box.h)
     .filter((h) => h >= 8)
@@ -1858,24 +2569,28 @@ export async function recognizeStrokesOffline(strokes: Stroke[]): Promise<string
   const typicalH = Math.max(
     18,
     significantHeights.length > 0
-      ? significantHeights[Math.floor(significantHeights.length * 0.7)]
+      ? significantHeights[Math.floor(significantHeights.length * 0.55)]
       : 32
   );
 
-  // Separate main body strokes from small marks (dots on i/j, periods, short crossbars)
+  // Separate main body strokes from tiny marks AND flat horizontal bars (dots, serifs, crossbars)
+  // so flat bars like the bottom serif of 'I' or 't' crossbars never create phantom lines!
+  const isFlatBar = (b: BBox) =>
+    b.w > b.h * 1.6 && b.h < Math.max(10, typicalH * 0.34);
+  const isMainBodyStroke = (b: BBox) =>
+    !isFlatBar(b) && (b.h >= Math.max(7, typicalH * 0.28) || b.w >= Math.max(10, typicalH * 0.34));
   const mainItems = allItems
-    .filter((it) => it.box.h >= Math.max(8, typicalH * 0.34) || it.box.w >= Math.max(12, typicalH * 0.45))
-    .sort((a, b) => a.box.cy - b.box.cy);
-  const smallItems = allItems.filter(
-    (it) => !(it.box.h >= Math.max(8, typicalH * 0.34) || it.box.w >= Math.max(12, typicalH * 0.45))
-  );
+    .filter((it) => isMainBodyStroke(it.box))
+    .sort((a, b) => a.box.minX - b.box.minX);
+  const smallItems = allItems.filter((it) => !isMainBodyStroke(it.box));
 
-  // 2. Group main strokes into horizontal lines first (prevents dots on i/j from forming phantom lines!)
+  // 2. Group main strokes into horizontal lines using left-to-right running edge (handles gently tilted lines!)
   interface LineBucket {
     items: typeof allItems;
     minY: number;
     maxY: number;
     cy: number;
+    rightEdgeY: number;
   }
   const lines: LineBucket[] = [];
 
@@ -1886,8 +2601,11 @@ export async function recognizeStrokesOffline(strokes: Stroke[]): Promise<string
       const overlapY = Math.min(line.maxY, it.box.maxY) - Math.max(line.minY, it.box.minY);
       const minH = Math.min(line.maxY - line.minY, it.box.h);
       const lineH = Math.max(typicalH, line.maxY - line.minY);
-      const dist = Math.abs(it.box.cy - line.cy);
-      if ((overlapY > minH * 0.18 || dist < lineH * 0.68) && dist < bestDist) {
+      const dist = Math.min(
+        Math.abs(it.box.cy - line.cy),
+        Math.abs(it.box.cy - line.rightEdgeY)
+      );
+      if ((overlapY > minH * 0.14 || dist < lineH * 0.72) && dist < bestDist) {
         bestDist = dist;
         matched = line;
       }
@@ -1897,33 +2615,38 @@ export async function recognizeStrokesOffline(strokes: Stroke[]): Promise<string
       matched.minY = Math.min(matched.minY, it.box.minY);
       matched.maxY = Math.max(matched.maxY, it.box.maxY);
       matched.cy = (matched.minY + matched.maxY) / 2;
+      matched.rightEdgeY = matched.rightEdgeY * 0.65 + it.box.cy * 0.35;
     } else {
       lines.push({
         items: [it],
         minY: it.box.minY,
         maxY: it.box.maxY,
         cy: it.box.cy,
+        rightEdgeY: it.box.cy,
       });
     }
   }
 
-  // Attach small marks (dots, periods, commas, apostrophes, hyphens) to their parent line
+  // Attach small marks (dots, periods, commas, apostrophes, crossbars, serifs) to their parent line
   if (mainItems.length > 0) {
     for (const sm of smallItems) {
       let bestLine: LineBucket | null = null;
       let bestScore = Infinity;
       for (const line of lines) {
-        if (sm.box.cy < line.minY - typicalH * 0.7 || sm.box.cy > line.maxY + typicalH * 0.45) {
+        if (sm.box.cy < line.minY - typicalH * 0.75 || sm.box.cy > line.maxY + typicalH * 0.5) {
           continue;
         }
-        // Prefer the line that contains a stem/stroke horizontally close to this mark
         let minHoriz = Infinity;
+        let nearestLitY = line.cy;
         for (const lit of line.items) {
           const dx = Math.abs(sm.box.cx - lit.box.cx);
-          if (dx < minHoriz) minHoriz = dx;
+          if (dx < minHoriz) {
+            minHoriz = dx;
+            nearestLitY = lit.box.cy;
+          }
         }
-        const vertDist = Math.abs(sm.box.cy - line.cy);
-        const score = vertDist + (minHoriz < typicalH * 0.6 ? -20 : minHoriz * 0.35);
+        const vertDist = Math.abs(sm.box.cy - nearestLitY);
+        const score = vertDist + (minHoriz < typicalH * 0.7 ? -20 : minHoriz * 0.35);
         if (score < bestScore) {
           bestScore = score;
           bestLine = line;
@@ -1931,12 +2654,15 @@ export async function recognizeStrokesOffline(strokes: Stroke[]): Promise<string
       }
       if (bestLine) {
         bestLine.items.push(sm);
+        bestLine.minY = Math.min(bestLine.minY, sm.box.minY);
+        bestLine.maxY = Math.max(bestLine.maxY, sm.box.maxY);
       } else {
         lines.push({
           items: [sm],
           minY: sm.box.minY,
           maxY: sm.box.maxY,
           cy: sm.box.cy,
+          rightEdgeY: sm.box.cy,
         });
       }
     }
@@ -1950,14 +2676,14 @@ export async function recognizeStrokesOffline(strokes: Stroke[]): Promise<string
     line.items.sort((a, b) => a.box.minX - b.box.minX);
     const bodyHeights = line.items
       .map((x) => x.box.h)
-      .filter((h) => h >= Math.max(8, typicalH * 0.35))
+      .filter((h) => h >= Math.max(7, typicalH * 0.3))
       .sort((a, b) => a - b);
     const medianH = Math.max(
       18,
       bodyHeights.length > 0 ? bodyHeights[Math.floor(bodyHeights.length * 0.5)] : typicalH
     );
 
-    // 3. 2D stroke-proximity & diacritic-aware character clustering
+    // 3. 2D stroke-proximity & union-find multi-stroke character clustering (handles serifed I, H, E, T, A)
     const clusters: Array<{ strokes: Stroke[]; box: BBox }> = [];
 
     for (const it of line.items) {
@@ -1965,16 +2691,16 @@ export async function recognizeStrokesOffline(strokes: Stroke[]): Promise<string
         it.box.w > it.box.h * 1.45 &&
         it.box.w >= Math.max(7, medianH * 0.18) &&
         it.box.h < medianH * 0.45;
-      const itIsDot = !itIsFlat && it.box.w < medianH * 0.42 && it.box.h < medianH * 0.42;
-      let targetIdx = -1;
+      const itIsDot = !itIsFlat && it.box.w < medianH * 0.32 && it.box.h < medianH * 0.32;
+      const matchedIdxs: number[] = [];
 
-      for (let idx = clusters.length - 1; idx >= Math.max(0, clusters.length - 4); idx--) {
+      for (let idx = clusters.length - 1; idx >= Math.max(0, clusters.length - 6); idx--) {
         const cl = clusters[idx];
         const clIsFlat =
           cl.box.w > cl.box.h * 1.45 &&
           cl.box.w >= Math.max(7, medianH * 0.18) &&
           cl.box.h < medianH * 0.45;
-        const clIsDot = !clIsFlat && cl.box.w < medianH * 0.42 && cl.box.h < medianH * 0.42;
+        const clIsDot = !clIsFlat && cl.box.w < medianH * 0.32 && cl.box.h < medianH * 0.32;
         const merged = mergeBox(cl.box, it.box);
 
         // Rule A: Diacritic dot above/below a stem (i, j, !, ?, :) or anywhere above a wide cursive word
@@ -1986,7 +2712,7 @@ export async function recognizeStrokesOffline(strokes: Stroke[]): Promise<string
             ? dot.cx >= host.minX - 6 && dot.cx <= host.maxX + 6
             : Math.abs(dot.cx - host.cx) <= Math.max(medianH * 0.36, host.w * 0.65);
           const isVertStacked = isWideHost
-            ? dot.cy >= host.minY - medianH * 0.55 && dot.cy <= host.minY + host.h * 0.58
+            ? dot.cy >= host.minY - medianH * 0.55 && dot.cy <= host.maxY - host.h * 0.2
             : dot.cy < host.minY + host.h * 0.32 || dot.minY > host.maxY - 2;
           const vertGap =
             dot.cy < host.cy
@@ -1995,29 +2721,43 @@ export async function recognizeStrokesOffline(strokes: Stroke[]): Promise<string
           const isBaselinePunctAfterLetter =
             !clIsDot &&
             itIsDot &&
-            dot.minX > host.maxX - 2 &&
+            (dot.minX > host.maxX + Math.max(1.5, medianH * 0.04) ||
+              dot.cx - host.cx > Math.max(medianH * 0.24, host.w * 0.65)) &&
             dot.cy > host.cy;
+          const isApostropheAfterLetter =
+            !clIsDot &&
+            itIsDot &&
+            !isWideHost &&
+            dot.minX > host.maxX + Math.max(2, medianH * 0.06) &&
+            (host.w >= medianH * 0.3 || dot.cx - host.maxX > medianH * 0.12) &&
+            dot.cy < host.minY + host.h * 0.3;
 
           if (
             xClose &&
             isVertStacked &&
             !isBaselinePunctAfterLetter &&
+            !isApostropheAfterLetter &&
             vertGap <= medianH * 0.65
           ) {
-            targetIdx = idx;
-            break;
+            matchedIdxs.push(idx);
+            break; // Dots attach to a single nearest host only
           }
           continue;
         }
 
-        // Rule B2: Cursive 't' / 'f' crossbar overlapping a wide cursive word cluster
-        if (itIsFlat && !clIsFlat && cl.box.w > medianH * 0.95 && it.box.w < medianH * 1.55) {
-          const cxInside = it.box.cx >= cl.box.minX - 10 && it.box.cx <= cl.box.maxX + 10;
+        // Rule B2: Cursive 't' / 'f' crossbar overlapping a wide cursive word cluster (either order!)
+        if (
+          ((itIsFlat && !clIsFlat && cl.box.w > medianH * 0.95 && it.box.w < medianH * 1.55) ||
+            (clIsFlat && !itIsFlat && it.box.w > medianH * 0.95 && cl.box.w < medianH * 1.55))
+        ) {
+          const bar = itIsFlat ? it.box : cl.box;
+          const wordB = itIsFlat ? cl.box : it.box;
+          const cxInside = bar.cx >= wordB.minX - 10 && bar.cx <= wordB.maxX + 10;
           const inUpperHalf =
-            it.box.cy >= cl.box.minY - medianH * 0.25 &&
-            it.box.cy <= cl.box.maxY - cl.box.h * 0.16;
+            bar.cy >= wordB.minY - medianH * 0.25 &&
+            bar.cy <= wordB.maxY - wordB.h * 0.16;
           if (cxInside && inUpperHalf) {
-            targetIdx = idx;
+            matchedIdxs.push(idx);
             break;
           }
         }
@@ -2031,80 +2771,311 @@ export async function recognizeStrokesOffline(strokes: Stroke[]): Promise<string
           const minW = Math.min(cl.box.w, it.box.w);
           const vGap =
             it.box.cy > cl.box.cy ? it.box.minY - cl.box.maxY : cl.box.minY - it.box.maxY;
-          if (xOverlap > minW * 0.35 && vGap <= medianH * 0.55) {
-            targetIdx = idx;
-            break;
+          if (xOverlap > minW * 0.42 && vGap <= medianH * 0.68) {
+            matchedIdxs.push(idx);
+            continue;
           }
         }
 
-        // Rule C: Crossbar + stem (T, t, F, f, H, E, A, 4, 5, 7)
+        // Rule C: Crossbar + stem (T, t, F, f, H, I, E, A, 4, 5, 7) - require touch or horizontal overlap so '=' never merges into '3'
         if (itIsFlat || clIsFlat) {
-          const hGap = Math.max(0, it.box.minX - cl.box.maxX, cl.box.minX - it.box.maxX);
+          const xOverlapC = Math.min(cl.box.maxX, it.box.maxX) - Math.max(cl.box.minX, it.box.minX);
           const vGap = Math.max(0, it.box.minY - cl.box.maxY, cl.box.minY - it.box.maxY);
-          if (hGap <= medianH * 0.22 && vGap <= medianH * 0.26) {
+          if (vGap <= medianH * 0.24) {
             const d2 = minDistBetweenStrokes(cl.strokes, it.stroke);
-            if (d2 <= Math.max(10, medianH * 0.28)) {
-              targetIdx = idx;
-              break;
+            if (
+              d2 <= Math.max(4.5, medianH * 0.11) ||
+              (xOverlapC > -2 && d2 <= Math.max(9, medianH * 0.24))
+            ) {
+              matchedIdxs.push(idx);
+              continue;
             }
           }
         }
 
-        // Rule D: Actual 2D stroke touch/intersection (x, k, +, A, K, M, N, W, d, b, p)
+        // Rule D: Actual 2D stroke touch/intersection (m, w, x, k, +, A, K, M, N, W, d, b, p)
         const d2 = minDistBetweenStrokes(cl.strokes, it.stroke);
-        if (d2 <= Math.max(3.5, medianH * 0.085) && merged.w <= medianH * 1.38) {
-          targetIdx = idx;
-          break;
+        if (
+          d2 <= Math.max(3.5, medianH * 0.085) &&
+          merged.w <= Math.max(typicalH * 1.62, medianH * 1.75)
+        ) {
+          matchedIdxs.push(idx);
+          continue;
         }
 
-        // Rule E: Strong horizontal containment (> 52% of narrower glyph overlaps)
+        // Rule E: Strong horizontal containment (> 54% of narrower glyph overlaps vertically close)
         const xOverlap = Math.min(cl.box.maxX, it.box.maxX) - Math.max(cl.box.minX, it.box.minX);
         const minW = Math.min(cl.box.w, it.box.w);
         const vGap = Math.max(0, it.box.minY - cl.box.maxY, cl.box.minY - it.box.maxY);
-        if (xOverlap >= minW * 0.52 && vGap <= medianH * 0.35 && merged.w <= medianH * 1.35) {
-          targetIdx = idx;
-          break;
+        if (
+          xOverlap >= minW * 0.54 &&
+          vGap <= medianH * 0.35 &&
+          merged.w <= Math.max(typicalH * 1.48, medianH * 1.55)
+        ) {
+          matchedIdxs.push(idx);
         }
       }
 
-      if (targetIdx >= 0) {
-        clusters[targetIdx].strokes.push(it.stroke);
-        clusters[targetIdx].box = mergeBox(clusters[targetIdx].box, it.box);
+      if (matchedIdxs.length > 0) {
+        matchedIdxs.sort((a, b) => a - b);
+        const primary = matchedIdxs[0];
+        let nextBox = mergeBox(clusters[primary].box, it.box);
+        const mergedStrokes = [...clusters[primary].strokes, it.stroke];
+        const absorbed: number[] = [];
+
+        for (let k = 1; k < matchedIdxs.length; k++) {
+          const j = matchedIdxs[k];
+          const candBox = mergeBox(nextBox, clusters[j].box);
+          if (candBox.w <= Math.max(typicalH * 1.68, medianH * 1.82)) {
+            nextBox = candBox;
+            mergedStrokes.push(...clusters[j].strokes);
+            absorbed.push(j);
+          }
+        }
+        clusters[primary] = { strokes: mergedStrokes, box: nextBox };
+        for (let k = absorbed.length - 1; k >= 0; k--) {
+          clusters.splice(absorbed[k], 1);
+        }
       } else {
         clusters.push({ strokes: [it.stroke], box: it.box });
       }
     }
 
+    // Post-merge delayed/pre-sorted crossbars & dots into overlapping non-flat host letters/cursive words
+    for (let i = clusters.length - 1; i >= 0; i--) {
+      const c = clusters[i];
+      const isFlatC =
+        c.box.w > c.box.h * 1.45 && c.box.w >= Math.max(7, medianH * 0.18) && c.box.h < medianH * 0.45;
+      const isDotC = !isFlatC && c.box.w < medianH * 0.32 && c.box.h < medianH * 0.32;
+      if (!isFlatC && !isDotC) continue;
+
+      let bestHost = -1;
+      for (let j = 0; j < clusters.length; j++) {
+        if (i === j) continue;
+        const h = clusters[j];
+        const isFlatH = h.box.w > h.box.h * 1.45 && h.box.h < medianH * 0.45;
+        const isDotH = !isFlatH && h.box.w < medianH * 0.32 && h.box.h < medianH * 0.32;
+        if (isFlatH || isDotH) continue;
+
+        if (isFlatC && c.box.w < medianH * 1.55) {
+          const cxIn = c.box.cx >= h.box.minX - 10 && c.box.cx <= h.box.maxX + 10;
+          const upper = c.box.cy >= h.box.minY - medianH * 0.25 && c.box.cy <= h.box.maxY - h.box.h * 0.16;
+          if (h.box.w > medianH * 0.95 && cxIn && upper) {
+            bestHost = j;
+            break;
+          }
+          if (h.box.h >= medianH * 0.65 && cxIn && upper) {
+            const d2 = minDistBetweenStrokes(h.strokes, c.strokes[0]);
+            if (d2 <= Math.max(10, medianH * 0.28)) {
+              bestHost = j;
+              break;
+            }
+          }
+        } else if (isDotC) {
+          const isWideH = h.box.w > medianH * 1.05;
+          if (
+            isWideH &&
+            c.box.cx >= h.box.minX - 6 &&
+            c.box.cx <= h.box.maxX + 6 &&
+            c.box.cy >= h.box.minY - medianH * 0.55 &&
+            c.box.cy <= h.box.maxY - h.box.h * 0.2
+          ) {
+            bestHost = j;
+            break;
+          }
+        }
+      }
+      if (bestHost >= 0) {
+        clusters[bestHost] = {
+          strokes: [...clusters[bestHost].strokes, ...c.strokes],
+          box: mergeBox(clusters[bestHost].box, c.box),
+        };
+        clusters.splice(i, 1);
+      }
+    }
+
     clusters.sort((a, b) => a.box.minX - b.box.minX);
 
-    // Estimate line cap-height & baseline from point distribution (resilient to descender tails in cursive)
-    const mainClusters = clusters.filter(
-      (c) => c.box.h >= medianH * 0.35 || c.box.w >= medianH * 0.45
-    );
-    const allYs: number[] = [];
-    for (const c of mainClusters.length > 0 ? mainClusters : clusters) {
+    // Estimate dominant slant across the line using longer stem segments
+    const lineSlopes: number[] = [];
+    for (const c of clusters) {
       for (const s of c.strokes) {
-        for (const p of s.points) allYs.push(p.y);
+        const pts = s.points;
+        for (let i = 2; i < pts.length; i++) {
+          const dx = pts[i].x - pts[i - 2].x;
+          const dy = pts[i].y - pts[i - 2].y;
+          if (dy >= 6 && Math.abs(dy) >= Math.abs(dx) * 1.4) {
+            const ratio = -dx / dy;
+            if (ratio >= -0.22 && ratio <= 0.62) lineSlopes.push(ratio);
+          }
+        }
+      }
+    }
+    let lineSlant = 0;
+    if (lineSlopes.length >= 6) {
+      lineSlopes.sort((a, b) => a - b);
+      const med = lineSlopes[Math.floor(lineSlopes.length * 0.5)];
+      if (Math.abs(med) > 0.07) lineSlant = Math.max(-0.18, Math.min(0.45, med * 0.88));
+    }
+
+    // Estimate tilted baseline slope FIRST, then compute slope-detrended column envelopes for xHeight, capTopY, baselineY
+    const mainClusters = clusters.filter(
+      (c) => c.box.h >= medianH * 0.34 || c.box.w >= medianH * 0.42
+    );
+    const bandClusters = mainClusters.length > 0 ? mainClusters : clusters;
+    const allYs: number[] = [];
+    let bandMinX = Infinity;
+    let bandMaxX = -Infinity;
+    for (const c of bandClusters) {
+      for (const s of c.strokes) {
+        for (const p of s.points) {
+          allYs.push(p.y);
+          if (p.x < bandMinX) bandMinX = p.x;
+          if (p.x > bandMaxX) bandMaxX = p.x;
+        }
       }
     }
     allYs.sort((a, b) => a - b);
-    const tops = (mainClusters.length > 0 ? mainClusters : clusters)
-      .map((c) => c.box.minY)
+
+    let slope = 0;
+    const anchorX =
+      bandClusters.reduce((acc, c) => acc + c.box.cx, 0) / Math.max(1, bandClusters.length);
+    if (bandClusters.length >= 6) {
+      const half = Math.floor(bandClusters.length / 2);
+      const leftC = bandClusters.slice(0, half);
+      const rightC = bandClusters.slice(half);
+      const medBot = (arr: typeof bandClusters) => {
+        const bs = arr.map((c) => c.box.maxY).sort((a, b) => a - b);
+        return bs[Math.floor(bs.length * 0.68)];
+      };
+      const lx = leftC.reduce((a, c) => a + c.box.cx, 0) / leftC.length;
+      const rx = rightC.reduce((a, c) => a + c.box.cx, 0) / rightC.length;
+      if (rx - lx > medianH * 2.5) {
+        const rawSlope = (medBot(rightC) - medBot(leftC)) / (rx - lx);
+        slope = Math.max(-0.14, Math.min(0.14, rawSlope));
+      }
+    }
+
+    const tops = bandClusters
+      .map((c) => c.box.minY - slope * (c.box.cx - anchorX))
       .sort((a, b) => a - b);
-    const bottoms = (mainClusters.length > 0 ? mainClusters : clusters)
-      .map((c) => c.box.maxY)
+    const bottoms = bandClusters
+      .map((c) => c.box.maxY - slope * (c.box.cx - anchorX))
       .sort((a, b) => a - b);
-    const capTopY = tops[Math.floor(tops.length * 0.2)] ?? line.minY;
+    const capTopYInit = tops[Math.floor(tops.length * 0.16)] ?? line.minY;
     const rawBaselineY = bottoms[Math.floor(bottoms.length * 0.72)] ?? line.maxY;
+    const rawSpanH = Math.max(medianH, rawBaselineY - capTopYInit);
+    const wideBandCount = bandClusters.filter(
+      (c) => c.box.w > Math.max(medianH * 1.65, rawSpanH * 1.25)
+    ).length;
+    const isMainlyCursiveBand =
+      wideBandCount >= 2 && wideBandCount >= bandClusters.length * 0.5;
+
+    // Column-wise detrended minY/maxY envelopes filtered to body columns (ignores thin baseline connectors)
+    const colStep = Math.max(6, typicalH * 0.16);
+    const numCols = Math.max(1, Math.min(240, Math.ceil((bandMaxX - bandMinX + 1) / colStep)));
+    const colMinY = new Float32Array(numCols).fill(Infinity);
+    const colMaxY = new Float32Array(numCols).fill(-Infinity);
+    for (const c of bandClusters) {
+      for (const s of c.strokes) {
+        for (const p of s.points) {
+          const ci = Math.max(0, Math.min(numCols - 1, Math.floor((p.x - bandMinX) / colStep)));
+          const dy = p.y - slope * (p.x - anchorX);
+          if (dy < colMinY[ci]) colMinY[ci] = dy;
+          if (dy > colMaxY[ci]) colMaxY[ci] = dy;
+        }
+      }
+    }
+    const validColMins: number[] = [];
+    const validColMaxs: number[] = [];
+    const bodyColMins: number[] = [];
+    const bodyColMaxs: number[] = [];
+    for (let ci = 0; ci < numCols; ci++) {
+      if (Number.isFinite(colMinY[ci]) && Number.isFinite(colMaxY[ci])) {
+        validColMins.push(colMinY[ci]);
+        validColMaxs.push(colMaxY[ci]);
+        if (colMaxY[ci] - colMinY[ci] >= Math.max(10, rawSpanH * 0.34)) {
+          bodyColMins.push(colMinY[ci]);
+          bodyColMaxs.push(colMaxY[ci]);
+        }
+      }
+    }
+    validColMins.sort((a, b) => a - b);
+    validColMaxs.sort((a, b) => a - b);
+    bodyColMins.sort((a, b) => a - b);
+    bodyColMaxs.sort((a, b) => a - b);
+
+    const effColMins = bodyColMins.length >= 4 ? bodyColMins : validColMins;
+    const effColMaxs = bodyColMaxs.length >= 4 ? bodyColMaxs : validColMaxs;
+
+    let capTopY = capTopYInit;
     const q86Y = allYs.length > 0 ? allYs[Math.floor(allYs.length * 0.86)] : rawBaselineY;
-    const baselineY = mainClusters.length <= 2 ? Math.min(rawBaselineY, q86Y + 4) : rawBaselineY;
-    const lineCapH = Math.max(medianH * 0.85, baselineY - capTopY);
+    const colBotBase =
+      effColMaxs.length >= 4
+        ? effColMaxs[Math.floor(effColMaxs.length * 0.65)]
+        : rawBaselineY;
+    const baselineY =
+      isMainlyCursiveBand || (wideBandCount >= 1 && bandClusters.length <= 2)
+        ? Math.min(rawBaselineY, colBotBase + 2)
+        : mainClusters.length <= 2
+        ? Math.min(rawBaselineY, q86Y + 4)
+        : rawBaselineY;
 
-    const lineMetrics: LineMetrics = { medianH, capTopY, baselineY, lineCapH };
+    let lineXHeight = Math.max(16, (baselineY - capTopY) * 0.64);
+    if (
+      (isMainlyCursiveBand || (wideBandCount >= 1 && bandClusters.length <= 2)) &&
+      effColMins.length >= 4
+    ) {
+      const colTopCap = effColMins[Math.floor(effColMins.length * 0.12)];
+      const colTopX = effColMins[Math.floor(effColMins.length * 0.45)];
+      if (colTopX - colTopCap >= Math.max(4, (baselineY - colTopX) * 0.18)) {
+        capTopY = Math.min(capTopY, colTopCap);
+        lineXHeight = Math.max(16, baselineY - colTopX);
+      } else {
+        // All-x-height cursive word/line (like standalone "on"): expand capTopY upward to true cap height!
+        lineXHeight = Math.max(16, baselineY - colTopX);
+        capTopY = baselineY - lineXHeight * 1.48;
+      }
+    }
 
-    // Classify every cluster with line-relative metrics
-    const classifiedClusters: ClusterInfo[] = clusters.map((cl) => {
-      const res = classifyCluster(cl.strokes, cl.box, lineMetrics);
+    const lineCapH = isMainlyCursiveBand
+      ? Math.max(medianH * 0.72, baselineY - capTopY, lineXHeight * 1.45)
+      : Math.max(medianH * 0.85, baselineY - capTopY);
+
+    const lineMetrics: LineMetrics = {
+      medianH,
+      capTopY,
+      baselineY,
+      lineCapH,
+      lineXHeight,
+      slope,
+      anchorX,
+      lineSlant,
+    };
+
+    // Quick pass: detect if this line is English prose (including single cursive words) vs a math equation
+    const preliminary = clusters.map((cl) => classifyCluster(cl.strokes, cl.box, lineMetrics, false));
+    let hasClearMathOp = false;
+    let digitHits = 0;
+    let alphaHits = 0;
+    for (const p of preliminary) {
+      const top = p.cands[0]?.char || '';
+      if (top === '=' || top === '+') hasClearMathOp = true;
+      if (/^[0-9]$/.test(top)) digitHits++;
+      else if (/^[a-zA-Z]$/.test(top)) alphaHits++;
+    }
+    const hasWideCursiveWord = clusters.some(
+      (c) => c.box.w > Math.max(lineCapH * 1.38, medianH * 1.65) && c.box.h >= medianH * 0.35
+    );
+    const proseLine =
+      (clusters.length >= 4 || hasWideCursiveWord) &&
+      !(hasClearMathOp && digitHits >= 1 && digitHits * 2 >= alphaHits);
+
+    // Re-score with prose prior when line is clearly natural text/sentences
+    const classifiedClusters: ClusterInfo[] = clusters.map((cl, idx) => {
+      const res = proseLine
+        ? classifyCluster(cl.strokes, cl.box, lineMetrics, true)
+        : preliminary[idx];
       return {
         strokes: cl.strokes,
         box: cl.box,
@@ -2115,21 +3086,52 @@ export async function recognizeStrokesOffline(strokes: Stroke[]): Promise<string
       };
     });
 
-    // 4. Adaptive word spacing (handles both tight cursive and neatly spaced block letters)
-    const posGaps = classifiedClusters
+    // 4. Adaptive bimodal word spacing (ignoring tiny punctuation marks so apostrophes/periods don't skew gaps)
+    const bodyClustersForGap = classifiedClusters.filter(
+      (c) => !c.isSmallMark && !c.isFlatDash && c.box.h >= medianH * 0.42
+    );
+    const gapSource = bodyClustersForGap.length >= 4 ? bodyClustersForGap : classifiedClusters;
+    const posGaps = gapSource
       .slice(1)
-      .map((c, idx) => c.box.minX - classifiedClusters[idx].box.maxX)
+      .map((c, idx) => c.box.minX - gapSource[idx].box.maxX)
       .filter((g) => g > 0)
       .sort((a, b) => a - b);
 
-    let wordGapThreshold = Math.max(18, lineCapH * 0.62);
-    if (posGaps.length >= 2) {
-      const smallGap = posGaps[Math.floor(posGaps.length * 0.35)];
-      const adaptive = smallGap * 1.9;
-      wordGapThreshold = Math.max(
-        Math.max(16, lineCapH * 0.48),
-        Math.min(lineCapH * 0.92, Math.max(wordGapThreshold * 0.9, adaptive))
-      );
+    const wideClusterCount = classifiedClusters.filter(
+      (c) => c.box.w > Math.max(lineCapH * 1.32, medianH * 1.75)
+    ).length;
+    const isMainlyCursiveLine =
+      wideClusterCount >= 2 && wideClusterCount >= classifiedClusters.length * 0.5;
+    const floorGap = isMainlyCursiveLine
+      ? Math.max(10, typicalH * 0.25)
+      : Math.max(16, typicalH * 0.5, lineCapH * 0.44);
+    const ceilGap = Math.max(26, lineCapH * 0.72);
+    let wordGapThreshold = isMainlyCursiveLine
+      ? Math.max(floorGap, typicalH * 0.34)
+      : Math.max(floorGap, medianH * 0.58);
+
+    if (posGaps.length >= 3 && !isMainlyCursiveLine) {
+      // Find largest valley jump separating letter-gaps from true word-spaces (preferring upper tier if bimodal)
+      let bestJump = 0;
+      let jumpMid = wordGapThreshold;
+      const maxGap = posGaps[posGaps.length - 1];
+      const minWordTier = maxGap >= lineCapH * 0.65 ? Math.max(22, lineCapH * 0.58) : Math.max(16, typicalH * 0.5);
+      for (let gi = 0; gi < posGaps.length - 1; gi++) {
+        const gLo = posGaps[gi];
+        const gHi = posGaps[gi + 1];
+        const jump = gHi - gLo;
+        const mid = (gLo + gHi) / 2;
+        if (gHi >= minWordTier && gHi >= gLo * 1.38 && jump > bestJump) {
+          bestJump = jump;
+          jumpMid = mid;
+        }
+      }
+      if (bestJump >= Math.max(5, medianH * 0.14)) {
+        wordGapThreshold = Math.max(minWordTier * 0.85, Math.min(ceilGap, jumpMid));
+      } else {
+        const smallGap = posGaps[Math.floor(posGaps.length * 0.35)];
+        wordGapThreshold = Math.max(floorGap, Math.min(ceilGap, smallGap * 1.9));
+      }
     }
 
     const words: ClusterInfo[][] = [];
@@ -2139,12 +3141,16 @@ export async function recognizeStrokesOffline(strokes: Stroke[]): Promise<string
       if (i > 0) {
         const prev = classifiedClusters[i - 1];
         const gap = cl.box.minX - prev.box.maxX;
-        const hasNarrow = prev.box.w < lineCapH * 0.38 || cl.box.w < lineCapH * 0.38;
-        const centerDist = cl.box.cx - prev.box.cx;
-        const isSpace = hasNarrow
-          ? gap > wordGapThreshold + lineCapH * 0.32 && centerDist > lineCapH * 1.85
-          : gap > wordGapThreshold;
-        if (isSpace) {
+        const bothWideCursive =
+          prev.box.w > Math.max(lineCapH * 1.25, medianH * 1.65) &&
+          cl.box.w > Math.max(lineCapH * 1.25, medianH * 1.65);
+        const hasNarrow = prev.box.w < medianH * 0.36 || cl.box.w < medianH * 0.36;
+        const effThresh = bothWideCursive
+          ? Math.max(12, lineXHeight * 0.54, lineCapH * 0.28)
+          : hasNarrow
+          ? wordGapThreshold + Math.max(medianH * 0.18, lineCapH * 0.20)
+          : wordGapThreshold;
+        if (gap > effThresh) {
           if (curWord.length > 0) words.push(curWord);
           curWord = [];
         }
@@ -2153,19 +3159,155 @@ export async function recognizeStrokesOffline(strokes: Stroke[]): Promise<string
     }
     if (curWord.length > 0) words.push(curWord);
 
-    // 5. Refine each word (splitting wide connected clusters when beneficial) + lexicon beam search
-    const lineWords: string[] = [];
-    for (const wordClusters of words) {
+    // 5. Refine each word (unifying semi-cursive pen-lifts & splitting wide connected clusters)
+    const decodeWordClusters = (wordClusters: ClusterInfo[], isSentenceStart = false): string => {
+      // If a word consists of semi-cursive pieces separated only by pen lifts (not clean printed letters!),
+      // unify their strokes so prefix-trie beam search decodes the whole word seamlessly!
+      if (wordClusters.length >= 2 && proseLine) {
+        const hasGenuineCursivePiece = wordClusters.some((c) => {
+          const topCh = c.cands[0]?.char || '';
+          const topSc = c.cands[0]?.score || 0;
+          if (/^[WwMm]$/.test(topCh) && topSc >= 0.72 && c.box.w <= lineCapH * 1.45) return false;
+          return c.box.w > Math.max(lineCapH * 1.25, medianH * 1.45);
+        });
+        const hasTightUncertainGap = wordClusters.some(
+          (c, ci) =>
+            ci > 0 &&
+            !c.isSmallMark &&
+            !wordClusters[ci - 1].isSmallMark &&
+            c.box.minX - wordClusters[ci - 1].box.maxX <= Math.max(6, lineXHeight * 0.25) &&
+            ((c.cands[0]?.score ?? 0) < 0.82 || (wordClusters[ci - 1].cands[0]?.score ?? 0) < 0.82)
+        );
+        const bodyCount = wordClusters.filter((c) => !c.isSmallMark).length;
+        if ((hasGenuineCursivePiece || (isMainlyCursiveLine && hasTightUncertainGap)) && bodyCount >= 2) {
+          const unifiedGroups: ClusterInfo[] = [];
+          let accStrokes = [...wordClusters[0].strokes];
+          let accBox = wordClusters[0].box;
+          let accCands = wordClusters[0].cands;
+          let accIsSmall = wordClusters[0].isSmallMark;
+          let accIsFlat = wordClusters[0].isFlatDash;
+          for (let ci = 1; ci < wordClusters.length; ci++) {
+            const nxt = wordClusters[ci];
+            const g = nxt.box.minX - accBox.maxX;
+            const mergeIntoWord =
+              !accIsSmall &&
+              !nxt.isSmallMark &&
+              !accIsFlat &&
+              !nxt.isFlatDash &&
+              g <= Math.max(14, lineXHeight * 0.62, wordGapThreshold * 0.85);
+            if (mergeIntoWord) {
+              accStrokes = [...accStrokes, ...nxt.strokes];
+              accBox = mergeBox(accBox, nxt.box);
+              accCands = [{ char: '?', score: 0 }];
+            } else {
+              unifiedGroups.push({
+                strokes: accStrokes,
+                box: accBox,
+                cands: accCands,
+                aspect: accBox.w / accBox.h,
+                isSmallMark: accIsSmall,
+                isFlatDash: accIsFlat,
+              });
+              accStrokes = [...nxt.strokes];
+              accBox = nxt.box;
+              accCands = nxt.cands;
+              accIsSmall = nxt.isSmallMark;
+              accIsFlat = nxt.isFlatDash;
+            }
+          }
+          unifiedGroups.push({
+            strokes: accStrokes,
+            box: accBox,
+            cands: accCands,
+            aspect: accBox.w / accBox.h,
+            isSmallMark: accIsSmall,
+            isFlatDash: accIsFlat,
+          });
+          if (unifiedGroups.length < wordClusters.length) {
+            const charCands: CharCandidate[][] = [];
+            for (const ug of unifiedGroups) {
+              const splitCands = trySplitWideCluster(ug.strokes, ug.box, lineMetrics, ug.cands, proseLine);
+              if (splitCands) charCands.push(...splitCands);
+              else charCands.push(ug.cands);
+            }
+            const unifiedStr = refineWordWithLexicon(unifiedGroups, charCands, lineMetrics, proseLine, isSentenceStart);
+            const cleanUnified = unifiedStr.toLowerCase().replace(/[^a-z]/g, '');
+            if (isInLexicon(cleanUnified, getLexicon().set)) {
+              return unifiedStr;
+            }
+          }
+        }
+      }
+
       const charCands: CharCandidate[][] = [];
       for (const cl of wordClusters) {
-        const splitCands = trySplitWideCluster(cl.strokes, cl.box, lineMetrics, cl.cands);
+        const splitCands = trySplitWideCluster(cl.strokes, cl.box, lineMetrics, cl.cands, proseLine);
         if (splitCands) {
           charCands.push(...splitCands);
         } else {
           charCands.push(cl.cands);
         }
       }
-      const wordStr = refineWordWithLexicon(wordClusters, charCands, lineMetrics);
+      return refineWordWithLexicon(wordClusters, charCands, lineMetrics, proseLine, isSentenceStart);
+    };
+
+    const { set: lexSet } = getLexicon();
+    const mergedWords: ClusterInfo[][] = [];
+    let wi = 0;
+    while (wi < words.length) {
+      let curGroup = words[wi];
+      let curDecoded = decodeWordClusters(curGroup, wi === 0);
+
+      // If curGroup or nextGroup is a fragmented piece across a borderline gap, try merging into a valid dictionary word
+      while (wi + 1 < words.length && proseLine) {
+        const nextGroup = words[wi + 1];
+        const prevTail = curGroup[curGroup.length - 1];
+        const nextHead = nextGroup[0];
+        const gap = nextHead.box.minX - prevTail.box.maxX;
+        if (gap > wordGapThreshold * 1.45) break;
+        if (
+          prevTail.box.w > Math.max(lineCapH * 1.25, medianH * 1.65) &&
+          nextHead.box.w > Math.max(lineCapH * 1.25, medianH * 1.65) &&
+          gap > Math.max(12, lineXHeight * 0.56, lineCapH * 0.30)
+        ) {
+          break;
+        }
+
+        const nextDecoded = decodeWordClusters(nextGroup, false);
+        const curClean = curDecoded.toLowerCase().replace(/[^a-z]/g, '');
+        const nextClean = nextDecoded.toLowerCase().replace(/[^a-z]/g, '');
+        // Never merge valid standalone single-letter words ('I', 'a') across a real word gap
+        if (
+          (curClean === 'i' || curClean === 'a' || nextClean === 'i' || nextClean === 'a') &&
+          gap > Math.max(8, medianH * 0.34)
+        ) {
+          break;
+        }
+        const curStandalone = curClean.length >= 2 && isInLexicon(curClean, lexSet);
+        const nextStandalone = nextClean.length >= 2 && isInLexicon(nextClean, lexSet);
+        if (curStandalone && nextStandalone && gap > wordGapThreshold * 1.05) break;
+
+        const combined = [...curGroup, ...nextGroup];
+        const combinedDecoded = decodeWordClusters(combined, wi === 0);
+        const combinedClean = combinedDecoded.toLowerCase().replace(/[^a-z]/g, '');
+        if (!combinedDecoded.includes(' ') && combinedClean.length >= 3 && isInLexicon(combinedClean, lexSet)) {
+          curGroup = combined;
+          curDecoded = combinedDecoded;
+          wi++;
+        } else {
+          break;
+        }
+      }
+
+      mergedWords.push(curGroup);
+      wi++;
+    }
+
+    const lineWords: string[] = [];
+    for (let mi = 0; mi < mergedWords.length; mi++) {
+      const prevWordStr = lineWords[lineWords.length - 1] || '';
+      const isSentenceStart = mi === 0 || /[.?!]$/.test(prevWordStr);
+      const wordStr = decodeWordClusters(mergedWords[mi], isSentenceStart);
       if (wordStr) lineWords.push(wordStr);
     }
 

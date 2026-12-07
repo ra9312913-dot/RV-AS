@@ -1,8 +1,8 @@
 // Native Android 8.1 WebView + Browser Offline File Download Helper
 
-interface NativeAndroidWindow extends Window {
+interface NativeAndroidWindow {
   AndroidNativeBridge?: {
-    saveBase64File: (filename: string, base64Data: string, mimeType: string) => boolean;
+    saveBase64File?: (filename: string, base64Data: string, mimeType: string) => boolean;
   };
   __studyAppGoBack?: () => boolean;
 }
@@ -10,7 +10,7 @@ interface NativeAndroidWindow extends Window {
 export function isNativeAndroidShell(): boolean {
   return (
     typeof window !== 'undefined' &&
-    Boolean((window as NativeAndroidWindow).AndroidNativeBridge?.saveBase64File)
+    Boolean((window as unknown as NativeAndroidWindow).AndroidNativeBridge?.saveBase64File)
   );
 }
 
@@ -19,7 +19,7 @@ export async function downloadFileOffline(
   content: Blob | string,
   mimeType = 'application/octet-stream'
 ): Promise<void> {
-  const bridge = (window as NativeAndroidWindow).AndroidNativeBridge;
+  const bridge = (window as unknown as NativeAndroidWindow).AndroidNativeBridge;
 
   if (bridge?.saveBase64File) {
     let dataUrl: string;

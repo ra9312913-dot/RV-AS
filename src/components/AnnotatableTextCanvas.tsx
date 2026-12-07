@@ -22,6 +22,7 @@ import {
   STICKY_COLORS,
   TextbookStickyOverlay,
 } from './TextbookStickyOverlay';
+import { getSafeDpr } from '../utils/deviceMemory';
 
 interface AnnotatableTextCanvasProps {
   title: string;
@@ -274,7 +275,7 @@ export const AnnotatableTextCanvas: React.FC<AnnotatableTextCanvasProps> = ({
   useEffect(() => {
     const canvas = baseCanvasRef.current;
     if (!canvas) return;
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const dpr = getSafeDpr(1.5);
     canvas.width = Math.round(dims.w * dpr);
     canvas.height = Math.round(dims.h * dpr);
     const ctx = canvas.getContext('2d');
@@ -487,7 +488,7 @@ export const AnnotatableTextCanvas: React.FC<AnnotatableTextCanvasProps> = ({
     );
     setQuickFocusStickyId(note.id);
     onChangeStickyNotes([...stickyNotes, note]);
-    onToast('Pasted small sticky note — type or paste text');
+    onToast('Pasted sticky note — write with your stylus or tap Aa to type');
   };
 
   const handleExportAnnotatedPage = async () => {
@@ -713,7 +714,7 @@ export const AnnotatableTextCanvas: React.FC<AnnotatableTextCanvasProps> = ({
 
       {!hideToolbar && tool === 'sticky' && (
         <div className="rounded-xl border border-[var(--line)] bg-[var(--card2)] px-3 py-1.5 text-xs text-[var(--mute)]">
-          Tap anywhere on the page to paste a small sticky note, or drag an existing sticky note to reposition it.
+          Tap anywhere on the page to paste a sticky note — write directly with your stylus, or drag its top strip to reposition.
         </div>
       )}
 
@@ -753,8 +754,10 @@ export const AnnotatableTextCanvas: React.FC<AnnotatableTextCanvasProps> = ({
               pageHeight={dims.h}
               placementActive={tool === 'sticky'}
               defaultColor={activeStickyColor}
+              fingerDraw={fingerDraw}
               focusNoteId={focusStickyId || quickFocusStickyId}
               onChangeNotes={onChangeStickyNotes}
+              onToast={onToast}
             />
           )}
         </div>

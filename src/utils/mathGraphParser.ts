@@ -572,3 +572,764 @@ function filterSliderVars(vars: Set<string>, reserved: string[]): string[] {
   }
   return out.sort();
 }
+
+// ---------- Variable Error & Syntax Inconsistency Analyzer ----------
+
+export interface SyntaxHighlightSpan {
+  start: number;
+  end: number;
+  text: string;
+  severity: 'error' | 'warning' | 'ok';
+  code?: string;
+}
+
+export interface EquationIssue {
+  id: string;
+  severity: 'error' | 'warning';
+  code: string;
+  message: string;
+  start: number;
+  end: number;
+  suggestion?: string;
+}
+
+export interface EquationDiagnostic {
+  raw: string;
+  isValid: boolean;
+  hasErrors: boolean;
+  hasWarnings: boolean;
+  spans: SyntaxHighlightSpan[];
+  issues: EquationIssue[];
+  fixedExpression: string | null;
+}
+
+const KNOWN_WORDS = new Set([
+  ...FUNCTIONS,
+  'pi',
+  'tau',
+  'theta',
+  'e',
+  'x',
+  'y',
+  'r',
+  't',
+]);
+
+const FUNCTION_PREFIXES = [
+  'arcsin',
+  'arccos',
+  'arctan',
+  'sqrt',
+  'sinh',
+  'cosh',
+  'tanh',
+  'log10',
+  'log2',
+  'asin',
+  'acos',
+  'atan',
+  'ceil',
+  'floor',
+  'round',
+  'sign',
+  'sin',
+  'cos',
+  'tan',
+  'csc',
+  'sec',
+  'cot',
+  'abs',
+  'exp',
+  'log',
+  'ln',
+];
+
+function strDamerauDist(a: string, b: string): number {
+  const m = a.length;
+  const n = b.length;
+  const dp: number[][] = Array.from({ length: m + 1 }, () => Array(n + 1).fill(0));
+  for (let i = 0; i <= m; i++) dp[i][0] = i;
+  for (let j = 0; j <= n; j++) dp[0][j] = j;
+  for (let i = 1; i <= m; i++) {
+    for (let j = 1; j <= n; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      dp[i][j] = Math.min(
+        dp[i - 1][j] + 1,
+        dp[i][j - 1] + 1,
+        dp[i - 1][j - 1] + cost
+      );
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+        dp[i][j] = Math.min(dp[i][j], dp[i - 2][j - 2] + 1);
+      }
+    }
+  }
+  return dp[m][n];
+}
+
+function closestKnownFunctionOrTheta(word: string): string | null {
+  const low = word.toLowerCase();
+  const candidates = [...FUNCTIONS, 'theta', 'pi'];
+  let best: string | null = null;
+  let bestDist = 3;
+  for (const cand of candidates) {
+    if (Math.abs(cand.length - low.length) > 2) continue;
+    const d = strDamerauDist(low, cand);
+    if (d > 0 && d < bestDist && d <= (low.length <= 3 ? 1 : 2)) {
+      bestDist = d;
+      best = cand;
+    }
+  }
+  return best;
+}
+
+function applyReplacement(raw: string, start: number, end: number, replacement: string): string {
+  return raw.slice(0, start) + replacement + raw.slice(end);
+}
+
+/**
+ * Normalizes handwritten math OCR output into clean graphable syntax before diagnostics.
+ */
+export function normalizeHandwrittenEquation(rawOcr: string): string {
+  let s = rawOcr
+    .replace(/\n+/g, ' ')
+    .replace(/[—–−]/g, '-')
+    .replace(/[×✕](?=\s*\^)/g, 'x')
+    .replace(/([=+\-*/(])\s*[×✕]/g, '$1 x')
+    .replace(/^[×✕]/g, 'x')
+    .replace(/[×✕]/g, '*')
+    .replace(/[÷]/g, '/')
+    .replace(/\s*\^\s*/g, '^')
+    .replace(/\s*([=<>+\-/])\s*/g, ' $1 ')
+    .replace(/\b(s1n|5in|sin)\b/gi, 'sin')
+    .replace(/\b(c0s|cos)\b/gi, 'cos')
+    .replace(/\b(t4n|tan)\b/gi, 'tan')
+    .replace(/\b(l0g|1og)\b/gi, 'log')
+    .replace(/\b5qrt\b/gi, 'sqrt')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  // Clean parentheses spacing
+  s = s.replace(/\s*\^\s*/g, '^').replace(/\(\s+/g, '(').replace(/\s+\)/g, ')');
+  return s;
+}
+
+/**
+ * Inspects a written or typed math equation, pinpoints variable errors and syntax
+ * inconsistencies with exact character spans, and generates one-tap auto-fix suggestions.
+ */
+export function analyzeGraphExpression(rawInput: string): EquationDiagnostic {
+  const raw = rawInput ?? '';
+  if (!raw.trim()) {
+    return {
+      raw,
+      isValid: false,
+      hasErrors: false,
+      hasWarnings: false,
+      spans: [],
+      issues: [],
+      fixedExpression: null,
+    };
+  }
+
+  const issues: EquationIssue[] = [];
+  let issueSeq = 0;
+  const addIssue = (
+    severity: 'error' | 'warning',
+    code: string,
+    message: string,
+    start: number,
+    end: number,
+    suggestion?: string
+  ) => {
+    const clampedStart = Math.max(0, Math.min(raw.length, start));
+    const clampedEnd = Math.max(clampedStart, Math.min(raw.length, end));
+    issues.push({
+      id: `${code}_${issueSeq++}`,
+      severity,
+      code,
+      message,
+      start: clampedStart,
+      end: clampedEnd,
+      suggestion,
+    });
+  };
+
+  // 1. Check multi-character operator inconsistencies (==, =>, =<, :=, **, //, consecutive binary ops)
+  const cmpHits: Array<{ start: number; end: number; op: string }> = [];
+  let idx = 0;
+  while (idx < raw.length) {
+    const ch = raw[idx];
+    const next = raw[idx + 1] || '';
+
+    if (ch === '=' && next === '=') {
+      addIssue(
+        'error',
+        'double_equals',
+        'Use single "=" instead of "==" for equations.',
+        idx,
+        idx + 2,
+        applyReplacement(raw, idx, idx + 2, '=')
+      );
+      cmpHits.push({ start: idx, end: idx + 2, op: '==' });
+      idx += 2;
+      continue;
+    }
+    if (ch === '=' && next === '<') {
+      addIssue(
+        'error',
+        'reversed_leq',
+        'Write "<=" instead of "=<".',
+        idx,
+        idx + 2,
+        applyReplacement(raw, idx, idx + 2, '<=')
+      );
+      cmpHits.push({ start: idx, end: idx + 2, op: '=<' });
+      idx += 2;
+      continue;
+    }
+    if (ch === '=' && next === '>') {
+      addIssue(
+        'error',
+        'reversed_geq',
+        'Write ">=" instead of "=>".',
+        idx,
+        idx + 2,
+        applyReplacement(raw, idx, idx + 2, '>=')
+      );
+      cmpHits.push({ start: idx, end: idx + 2, op: '=>' });
+      idx += 2;
+      continue;
+    }
+    if (ch === ':' && next === '=') {
+      addIssue(
+        'error',
+        'assign_colon',
+        'Use "=" instead of ":=" to define an equation.',
+        idx,
+        idx + 2,
+        applyReplacement(raw, idx, idx + 2, '=')
+      );
+      cmpHits.push({ start: idx, end: idx + 2, op: ':=' });
+      idx += 2;
+      continue;
+    }
+    if ((ch === '<' || ch === '>') && next === '=') {
+      cmpHits.push({ start: idx, end: idx + 2, op: ch + next });
+      idx += 2;
+      continue;
+    }
+    if (ch === '=' || ch === '<' || ch === '>' || ch === '≤' || ch === '≥') {
+      cmpHits.push({ start: idx, end: idx + 1, op: ch });
+      idx++;
+      continue;
+    }
+    if (ch === '*' && next === '*') {
+      addIssue(
+        'error',
+        'python_power',
+        'Use "^" instead of "**" for exponents.',
+        idx,
+        idx + 2,
+        applyReplacement(raw, idx, idx + 2, '^')
+      );
+      idx += 2;
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      addIssue(
+        'error',
+        'double_slash',
+        'Unexpected double "//" division operator.',
+        idx,
+        idx + 2,
+        applyReplacement(raw, idx, idx + 2, '/')
+      );
+      idx += 2;
+      continue;
+    }
+    idx++;
+  }
+
+  // Multiple comparators on one line (e.g. "y = x = 2")
+  if (cmpHits.length > 1) {
+    const second = cmpHits[1];
+    addIssue(
+      'error',
+      'multiple_comparators',
+      'Only one "=" or inequality comparator is allowed per expression.',
+      second.start,
+      second.end
+    );
+  } else if (cmpHits.length === 1) {
+    const c = cmpHits[0];
+    const leftTrim = raw.slice(0, c.start).trim();
+    const rightTrim = raw.slice(c.end).trim();
+    if (!leftTrim) {
+      addIssue('error', 'missing_lhs', `Add a variable (like "y") before "${c.op}".`, c.start, c.end, `y ${raw.trim()}`);
+    }
+    if (!rightTrim) {
+      addIssue('error', 'missing_rhs', `Complete the right-hand side after "${c.op}".`, c.start, c.end);
+    }
+  }
+
+  // 2. Absolute value bars |...|
+  const barIndices: number[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    if (raw[i] === '|') barIndices.push(i);
+  }
+  if (barIndices.length >= 2) {
+    let fixedAbs = raw;
+    for (let k = barIndices.length - 2; k >= 0; k -= 2) {
+      const a = barIndices[k];
+      const b = barIndices[k + 1];
+      fixedAbs = fixedAbs.slice(0, a) + `abs(${fixedAbs.slice(a + 1, b)})` + fixedAbs.slice(b + 1);
+      addIssue(
+        'error',
+        'abs_bars',
+        'Use abs(...) function instead of "|...|" bars.',
+        a,
+        b + 1,
+        applyReplacement(raw, a, b + 1, `abs(${raw.slice(a + 1, b)})`)
+      );
+    }
+  } else if (barIndices.length === 1) {
+    addIssue('error', 'stray_bar', 'Use abs(...) instead of "|".', barIndices[0], barIndices[0] + 1);
+  }
+
+  // 3. Unmatched / mismatched delimiters () [] {}
+  const parenStack: Array<{ ch: string; idx: number }> = [];
+  const pairs: Record<string, string> = { '(': ')', '[': ']', '{': '}' };
+  const expectedClose: Record<string, string> = { '(': ')', '[': ')', '{': ')' };
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch === '(' || ch === '[' || ch === '{') {
+      if (ch === '{') {
+        addIssue(
+          'warning',
+          'curly_brace',
+          'Use "(" and ")" parentheses instead of "{" "}".',
+          i,
+          i + 1,
+          applyReplacement(raw, i, i + 1, '(')
+        );
+      }
+      parenStack.push({ ch, idx: i });
+    } else if (ch === ')' || ch === ']' || ch === '}') {
+      if (ch === '}') {
+        addIssue(
+          'warning',
+          'curly_brace',
+          'Use "(" and ")" parentheses instead of "{" "}".',
+          i,
+          i + 1,
+          applyReplacement(raw, i, i + 1, ')')
+        );
+      }
+      const top = parenStack.pop();
+      if (!top) {
+        addIssue(
+          'error',
+          'extra_rparen',
+          `Extra closing "${ch}" with no matching opening bracket.`,
+          i,
+          i + 1,
+          applyReplacement(raw, i, i + 1, '')
+        );
+      } else if (pairs[top.ch] !== ch) {
+        addIssue(
+          'error',
+          'mismatched_bracket',
+          `Mismatched delimiter: opened with "${top.ch}" but closed with "${ch}".`,
+          i,
+          i + 1,
+          applyReplacement(raw, i, i + 1, expectedClose[top.ch] || ')')
+        );
+      }
+    }
+    if (ch === '(' && raw[i + 1] === ')') {
+      addIssue('error', 'empty_parens', 'Empty parentheses "()" have no expression inside.', i, i + 2);
+    }
+  }
+  while (parenStack.length > 0) {
+    const open = parenStack.pop()!;
+    const closeCh = open.ch === '[' ? ']' : ')';
+    addIssue(
+      'error',
+      'missing_rparen',
+      `Missing closing "${closeCh}" for "${open.ch}".`,
+      open.idx,
+      open.idx + 1,
+      raw + closeCh
+    );
+  }
+
+  // 4. Comma decimals (0,5) vs ordered pair (x, y) & repeated dots (1.2.3)
+  const commaDecimalRe = /(\d),(\d)/g;
+  let cm: RegExpExecArray | null;
+  while ((cm = commaDecimalRe.exec(raw)) !== null) {
+    const commaPos = cm.index + cm[1].length;
+    addIssue(
+      'error',
+      'comma_decimal',
+      'Use "." for decimals (e.g. 0.5) instead of ",".',
+      commaPos,
+      commaPos + 1,
+      applyReplacement(raw, commaPos, commaPos + 1, '.')
+    );
+  }
+
+  const multiDotRe = /\d+\.\d+(?:\.\d+)+/g;
+  let mdm: RegExpExecArray | null;
+  while ((mdm = multiDotRe.exec(raw)) !== null) {
+    const firstDot = mdm[0].indexOf('.');
+    const secondDot = mdm[0].indexOf('.', firstDot + 1);
+    const absPos = mdm.index + secondDot;
+    addIssue(
+      'error',
+      'multiple_dots',
+      `Number "${mdm[0]}" contains multiple decimal points.`,
+      absPos,
+      absPos + 1,
+      applyReplacement(raw, absPos, absPos + 1, '')
+    );
+  }
+
+  // 5. Stray / unexpected symbols & consecutive binary operators (+*, *+, +/, ^*, trailing op)
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (/[^a-zA-Z0-9_.,()[\]{}+\-*/^=<>|\sπθ√×÷−≤≥²³]/.test(ch)) {
+      addIssue(
+        'error',
+        'bad_symbol',
+        `Unsupported character "${ch}" in math equation.`,
+        i,
+        i + 1,
+        applyReplacement(raw, i, i + 1, '')
+      );
+    }
+  }
+
+  // Check binary operator spacing issues ignoring valid unary '+' / '-'
+  const opSeqRe = /([+*/^])\s*([*/^])|(\+)\s*(\+)/g;
+  let osm: RegExpExecArray | null;
+  while ((osm = opSeqRe.exec(raw)) !== null) {
+    const spanText = osm[0];
+    if (spanText === '**' || spanText === '//') continue; // Already flagged
+    addIssue(
+      'error',
+      'consecutive_ops',
+      `Consecutive operators "${spanText.replace(/\s+/g, '')}" cannot appear back-to-back.`,
+      osm.index,
+      osm.index + spanText.length,
+      applyReplacement(raw, osm.index, osm.index + spanText.length, spanText[0])
+    );
+  }
+
+  // Trailing binary operator at end of line or right before ')'
+  const trimmedEndLen = raw.trimEnd().length;
+  if (trimmedEndLen > 0 && /[+\-*/^]/.test(raw[trimmedEndLen - 1])) {
+    const opPos = trimmedEndLen - 1;
+    addIssue(
+      'error',
+      'trailing_operator',
+      `Incomplete expression ending with "${raw[opPos]}".`,
+      opPos,
+      opPos + 1,
+      raw.slice(0, opPos).trimEnd()
+    );
+  }
+  const beforeCloseRe = /([+\-*/^])\s*\)/g;
+  let bcm: RegExpExecArray | null;
+  while ((bcm = beforeCloseRe.exec(raw)) !== null) {
+    addIssue(
+      'error',
+      'op_before_close',
+      `Missing term between "${bcm[1]}" and ")".`,
+      bcm.index,
+      bcm.index + 1
+    );
+  }
+
+  // 6. Identifier & Variable Consistency Checks
+  const firstEqIdx = cmpHits.length > 0 ? cmpHits[0].start : -1;
+  const firstEqEnd = cmpHits.length > 0 ? cmpHits[0].end : -1;
+  const lhsRaw = firstEqIdx >= 0 ? raw.slice(0, firstEqIdx).trim() : '';
+  const rhsRaw = firstEqEnd >= 0 ? raw.slice(firstEqEnd).trim() : '';
+  const isPolarEq = /^r$/i.test(lhsRaw);
+  const isExplicitY = /^(y|f\s*\(\s*x\s*\))$/i.test(lhsRaw);
+  const isExplicitX = /^x$/i.test(lhsRaw);
+
+  const idRe = /[a-zA-Z][a-zA-Z0-9_]*/g;
+  let im: RegExpExecArray | null;
+  const allIdTokens: Array<{ word: string; start: number; end: number; inRhs: boolean }> = [];
+  while ((im = idRe.exec(raw)) !== null) {
+    const word = im[0];
+    const start = im.index;
+    const end = start + word.length;
+    const inRhs = firstEqEnd >= 0 ? start >= firstEqEnd : false;
+    allIdTokens.push({ word, start, end, inRhs });
+
+    const low = word.toLowerCase();
+    const afterChar = raw.slice(end).trimStart()[0] || '';
+    const beforeChar = start > 0 ? raw[start - 1] : '';
+
+    // 6a. Scientific notation like 1e-3
+    if ((word === 'e' || word === 'E') && /[0-9]/.test(beforeChar) && /^[+\-]?\d/.test(raw.slice(end))) {
+      continue;
+    }
+
+    // 6b. Uppercase reserved axes or functions (X, Y, R, Theta, Sin, Cos, Sqrt, PI)
+    if (
+      (word === 'X' || word === 'Y' || word === 'R' || (low === 'theta' && word !== 'theta') || (low === 'pi' && word !== 'pi') || (FUNCTIONS.has(low) && word !== low))
+    ) {
+      const expected = low;
+      const reason =
+        word === 'X' || word === 'Y' || word === 'R' || low === 'theta'
+          ? `Uppercase variable "${word}" won't plot as a coordinate axis; use lowercase "${expected}".`
+          : `Use lowercase "${expected}" instead of "${word}".`;
+      addIssue(
+        word === 'X' || word === 'Y' || word === 'R' ? 'error' : 'warning',
+        'uppercase_var',
+        reason,
+        start,
+        end,
+        applyReplacement(raw, start, end, expected)
+      );
+      continue;
+    }
+
+    // 6c. Skip if valid known lowercase word or constant
+    if (KNOWN_WORDS.has(low)) {
+      // Polar vs Cartesian mismatch checks
+      if (low === 'theta' && !isPolarEq && !lhsRaw.toLowerCase().includes('r')) {
+        addIssue(
+          'warning',
+          'theta_in_cartesian',
+          '"theta" is for polar curves (e.g. "r = 3*cos(theta)"). Use "x" for Cartesian graphs.',
+          start,
+          end,
+          applyReplacement(raw, start, end, 'x')
+        );
+      } else if ((low === 'x' || low === 'y') && isPolarEq && inRhs) {
+        addIssue(
+          'warning',
+          'xy_in_polar',
+          `Polar equation "r = ..." expects angle "theta" instead of "${word}".`,
+          start,
+          end,
+          applyReplacement(raw, start, end, 'theta')
+        );
+      } else if (low === 'y' && isExplicitY && inRhs) {
+        addIssue(
+          'warning',
+          'self_ref_y',
+          '"y" appears on both sides (implicit solve). Did you mean "x"?',
+          start,
+          end,
+          applyReplacement(raw, start, end, 'x')
+        );
+      } else if (low === 'x' && isExplicitX && inRhs) {
+        addIssue(
+          'warning',
+          'self_ref_x',
+          '"x" appears on both sides. Did you mean "y"?',
+          start,
+          end,
+          applyReplacement(raw, start, end, 'y')
+        );
+      }
+      continue;
+    }
+
+    // 6d. Misspelled function call like "sni(x)" or "sqt(x)" or misspelled "thetha"
+    if (afterChar === '(') {
+      const matchFn = closestKnownFunctionOrTheta(word);
+      if (matchFn && FUNCTIONS.has(matchFn)) {
+        addIssue(
+          'error',
+          'typo_function',
+          `Unknown function "${word}(...)". Did you mean "${matchFn}(...)"?`,
+          start,
+          end,
+          applyReplacement(raw, start, end, matchFn)
+        );
+        continue;
+      }
+    }
+
+    // 6e. Concatenated trig/math function without parentheses: e.g. "sinx", "cosx", "tanx", "sqrtx", "lnx"
+    let matchedPrefix: string | null = null;
+    for (const fn of FUNCTION_PREFIXES) {
+      if (low.startsWith(fn) && low.length > fn.length) {
+        matchedPrefix = fn;
+        break;
+      }
+    }
+    if (matchedPrefix) {
+      const rest = word.slice(matchedPrefix.length);
+      if (/^(theta|pi|tau|[xytr]|[0-9]+[xytr]?|[abm])$/i.test(rest)) {
+        addIssue(
+          'error',
+          'missing_func_parens',
+          `Missing parentheses around "${rest}" in "${word}". Write "${matchedPrefix}(${rest})".`,
+          start,
+          end,
+          applyReplacement(raw, start, end, `${matchedPrefix}(${rest.toLowerCase()})`)
+        );
+        continue;
+      }
+    }
+
+    // 6f. Misspelled theta ("teta", "thetha", "thata")
+    if (low.length >= 4 && strDamerauDist(low, 'theta') <= 2) {
+      addIssue(
+        'warning',
+        'typo_theta',
+        `Did you mean "theta" instead of "${word}"?`,
+        start,
+        end,
+        applyReplacement(raw, start, end, 'theta')
+      );
+      continue;
+    }
+
+    // 6g. Multi-letter non-function variable (>= 3 letters like "slope", "radius", "abc")
+    if (word.length >= 3) {
+      const splitProd = word.split('').join('*');
+      addIssue(
+        'warning',
+        'multi_letter_var',
+        `Multi-letter name "${word}" is split into ${splitProd}. Use a single letter (e.g. "${word[0].toLowerCase()}") for a slider.`,
+        start,
+        end,
+        applyReplacement(raw, start, end, word[0].toLowerCase())
+      );
+    }
+  }
+
+  // 7. Constant-only equation warning (e.g. "5 = 3" or "4 + 2" with '=' but no axes/params)
+  const parsed = parseGraphInput(raw);
+  if (parsed.type === 'invalid') {
+    const alreadyHasError = issues.some((it) => it.severity === 'error');
+    if (!alreadyHasError) {
+      addIssue('error', 'parse_error', parsed.error, 0, raw.length);
+    }
+  } else if (
+    cmpHits.length === 1 &&
+    allIdTokens.length === 0 &&
+    !raw.includes('π') &&
+    !raw.includes('θ') &&
+    lhsRaw.length > 0 &&
+    rhsRaw.length > 0
+  ) {
+    addIssue(
+      'warning',
+      'no_variables',
+      'No variables (x, y, or theta) found to plot on the coordinate plane.',
+      0,
+      raw.length
+    );
+  }
+
+  // Build combined fixedExpression if we have non-overlapping auto-fixable issues
+  let fixedExpression: string | null = null;
+  const fixable = issues
+    .filter((i) => typeof i.suggestion === 'string' && i.suggestion !== raw)
+    .sort((a, b) => a.start - b.start);
+
+  if (fixable.length === 1) {
+    fixedExpression = fixable[0].suggestion!;
+  } else if (fixable.length > 1) {
+    // Apply single-pass normalized fixes cleanly from right to left when possible
+    let cur = raw;
+    // Use iterative stabilization up to 5 passes so cascading fixes (e.g. Y = X^2 -> y = x^2) compose cleanly
+    for (let pass = 0; pass < 5; pass++) {
+      const subDiag = pass === 0 ? null : analyzeGraphExpressionShallowFix(cur);
+      const candidate = pass === 0 ? applyOneStepSafeFix(cur, issues) : subDiag;
+      if (!candidate || candidate === cur) break;
+      cur = candidate;
+    }
+    if (cur !== raw) fixedExpression = cur;
+  }
+
+  // Deduplicate overlapping spans & construct ordered Highlight Spans covering [0..raw.length]
+  const sortedIssues = [...issues].sort((a, b) => {
+    if (a.start !== b.start) return a.start - b.start;
+    return a.severity === 'error' ? -1 : 1;
+  });
+
+  const charSev: Array<'ok' | 'warning' | 'error'> = Array(raw.length).fill('ok');
+  const charCode: Array<string | undefined> = Array(raw.length).fill(undefined);
+  for (const iss of sortedIssues) {
+    for (let p = iss.start; p < iss.end; p++) {
+      if (charSev[p] === 'error') continue;
+      charSev[p] = iss.severity;
+      charCode[p] = iss.code;
+    }
+  }
+
+  const spans: SyntaxHighlightSpan[] = [];
+  let spanStart = 0;
+  while (spanStart < raw.length) {
+    const sev = charSev[spanStart];
+    const code = charCode[spanStart];
+    let spanEnd = spanStart + 1;
+    while (spanEnd < raw.length && charSev[spanEnd] === sev) spanEnd++;
+    spans.push({
+      start: spanStart,
+      end: spanEnd,
+      text: raw.slice(spanStart, spanEnd),
+      severity: sev,
+      code,
+    });
+    spanStart = spanEnd;
+  }
+
+  const hasErrors = issues.some((i) => i.severity === 'error') || parsed.type === 'invalid';
+  const hasWarnings = issues.some((i) => i.severity === 'warning');
+
+  return {
+    raw,
+    isValid: parsed.type !== 'invalid' && !issues.some((i) => i.severity === 'error'),
+    hasErrors,
+    hasWarnings,
+    spans,
+    issues: sortedIssues,
+    fixedExpression,
+  };
+}
+
+function applyOneStepSafeFix(raw: string, issues: EquationIssue[]): string | null {
+  const withFix = issues.find((i) => typeof i.suggestion === 'string' && i.suggestion !== raw);
+  return withFix?.suggestion ?? null;
+}
+
+function analyzeGraphExpressionShallowFix(raw: string): string | null {
+  // Prevent infinite recursion: only inspect when invoked on fixed candidate
+  let next = raw
+    .replace(/==/g, '=')
+    .replace(/=</g, '<=')
+    .replace(/=>/g, '>=')
+    .replace(/:=/g, '=')
+    .replace(/\*\*/g, '^')
+    .replace(/\|([^|]+)\|/g, 'abs($1)')
+    .replace(/(\d),(\d)/g, '$1.$2')
+    .replace(/\b(X|Y|R)\b/g, (m) => m.toLowerCase())
+    .replace(/\b(theta|pi|tau|sin|cos|tan|csc|sec|cot|asin|acos|atan|sqrt|abs|ln|log|exp)\b/gi, (m) =>
+      m.toLowerCase()
+    );
+  // Missing parens on sinx / cosx etc.
+  next = next.replace(
+    /\b(arcsin|arccos|arctan|sqrt|sinh|cosh|tanh|sin|cos|tan|csc|sec|cot|abs|exp|log|ln)(theta|pi|[xytr])\b/gi,
+    (_, fn, arg) => `${fn.toLowerCase()}(${arg.toLowerCase()})`
+  );
+  // Balance missing ')'
+  let depth = 0;
+  for (const ch of next) {
+    if (ch === '(') depth++;
+    else if (ch === ')' && depth > 0) depth--;
+  }
+  if (depth > 0) next += ')'.repeat(depth);
+  return next === raw ? null : next;
+}
+

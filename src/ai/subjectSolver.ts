@@ -486,6 +486,131 @@ function tryChemistrySolver(query: string): SubjectSolveResult | null {
     }
   }
 
+  // Dilution equation M1V1 = M2V2 (e.g. "M1=2 M, V1=50 mL, V2=200 mL find M2")
+  if (/\b(dilution|dilute|m1\s*=|m1v1)\b/.test(lower)) {
+    const m1 = extractLabeledNumber(lower, ['m1', 'initial molarity']);
+    const v1 = extractLabeledNumber(lower, ['v1', 'initial volume']);
+    const m2 = extractLabeledNumber(lower, ['m2', 'final molarity']);
+    const v2 = extractLabeledNumber(lower, ['v2', 'final volume']);
+    if (m2 === null && m1 !== null && v1 !== null && v2 !== null && v2 !== 0) {
+      const ans = (m1 * v1) / v2;
+      return {
+        handled: true,
+        subjectId: 'che',
+        title: 'Solution Dilution Solver',
+        answer: `Final Molarity M₂ = ${fmt(ans)} M`,
+        formula: 'M₁ × V₁ = M₂ × V₂',
+        steps: [`M₂ = (${m1} × ${v1}) / ${v2} = ${fmt(ans)} M`],
+      };
+    }
+    if (v2 === null && m1 !== null && v1 !== null && m2 !== null && m2 !== 0) {
+      const ans = (m1 * v1) / m2;
+      return {
+        handled: true,
+        subjectId: 'che',
+        title: 'Solution Dilution Solver',
+        answer: `Final Volume V₂ = ${fmt(ans)} (same volume units as V₁)`,
+        formula: 'M₁ × V₁ = M₂ × V₂',
+        steps: [`V₂ = (${m1} × ${v1}) / ${m2} = ${fmt(ans)}`],
+      };
+    }
+  }
+
+  // Boyle's Law P1V1 = P2V2
+  if (/\b(boyle|p1\s*=|p1v1)\b/.test(lower)) {
+    const p1 = extractLabeledNumber(lower, ['p1']);
+    const v1 = extractLabeledNumber(lower, ['v1']);
+    const p2 = extractLabeledNumber(lower, ['p2']);
+    const v2 = extractLabeledNumber(lower, ['v2']);
+    if (p2 === null && p1 !== null && v1 !== null && v2 !== null && v2 !== 0) {
+      const ans = (p1 * v1) / v2;
+      return {
+        handled: true,
+        subjectId: 'che',
+        title: "Boyle's Law (Pressure)",
+        answer: `P₂ = ${fmt(ans)}`,
+        formula: 'P₁ × V₁ = P₂ × V₂ (at constant T and n)',
+        steps: [`P₂ = (${p1} × ${v1}) / ${v2} = ${fmt(ans)}`],
+      };
+    }
+    if (v2 === null && p1 !== null && v1 !== null && p2 !== null && p2 !== 0) {
+      const ans = (p1 * v1) / p2;
+      return {
+        handled: true,
+        subjectId: 'che',
+        title: "Boyle's Law (Volume)",
+        answer: `V₂ = ${fmt(ans)}`,
+        formula: 'P₁ × V₁ = P₂ × V₂ (at constant T and n)',
+        steps: [`V₂ = (${p1} × ${v1}) / ${p2} = ${fmt(ans)}`],
+      };
+    }
+  }
+
+  // Chemical Reaction Equation Checker & Classifier: e.g. "balance 2H2 + O2 -> 2H2O"
+  const rxnTerm = '(?:\\d+\\s*)?[A-Z][A-Za-z0-9()₀-₉]*';
+  const rxnSide = `${rxnTerm}(?:\\s*\\+\\s*${rxnTerm})*`;
+  const rxnMatch = q.match(new RegExp(`(${rxnSide})\\s*(?:->|→|=>)\\s*(${rxnSide})`));
+  if (rxnMatch) {
+    const countSide = (side: string): { terms: string[]; atoms: Map<string, number> } | null => {
+      const terms = side.split('+').map((t) => t.trim()).filter(Boolean);
+      if (terms.length === 0) return null;
+      const atoms = new Map<string, number>();
+      for (const term of terms) {
+        const m = term.match(/^(\d+)?\s*([A-Za-z0-9()₀-₉]+)$/);
+        if (!m) return null;
+        const coeff = m[1] ? parseInt(m[1], 10) : 1;
+        const parsed = parseChemicalFormula(m[2]);
+        if (!parsed) return null;
+        for (const [el, cnt] of parsed.entries()) {
+          atoms.set(el, (atoms.get(el) || 0) + coeff * cnt);
+        }
+      }
+      return { terms, atoms };
+    };
+
+    const left = countSide(rxnMatch[1]);
+    const right = countSide(rxnMatch[2]);
+    if (left && right) {
+      const allElems = Array.from(new Set([...left.atoms.keys(), ...right.atoms.keys()]));
+      const mismatches: string[] = [];
+      const tally: string[] = [];
+      for (const el of allElems) {
+        const l = left.atoms.get(el) || 0;
+        const r = right.atoms.get(el) || 0;
+        tally.push(`${el}: ${l} left vs ${r} right`);
+        if (l !== r) mismatches.push(`${el} (${l} ≠ ${r})`);
+      }
+
+      let rxnType = 'Chemical Reaction';
+      if (left.terms.length >= 2 && right.terms.length === 1) rxnType = 'Combination (Synthesis) Reaction';
+      else if (left.terms.length === 1 && right.terms.length >= 2) rxnType = 'Decomposition Reaction';
+      else if (/\bO2\b|\bO₂\b/.test(rxnMatch[1]) && /\bCO2\b|\bCO₂\b/.test(rxnMatch[2]) && /\bH2O\b|\bH₂O\b/.test(rxnMatch[2])) {
+        rxnType = 'Combustion Reaction';
+      } else if (left.terms.length === 2 && right.terms.length === 2) {
+        rxnType = /\bH2O\b|\bH₂O\b/.test(rxnMatch[2])
+          ? 'Acid-Base Neutralization / Double Displacement'
+          : 'Displacement Reaction';
+      }
+
+      const balanced = mismatches.length === 0;
+      return {
+        handled: true,
+        subjectId: 'che',
+        title: `${rxnType} Check`,
+        answer: balanced
+          ? `Balanced ${rxnType.toLowerCase()}! Atom counts match on both sides.`
+          : `Unbalanced ${rxnType.toLowerCase()} — atom mismatch on ${mismatches.join(', ')}.`,
+        formula: `${rxnMatch[1].trim()} → ${rxnMatch[2].trim()}`,
+        steps: [
+          `Atom count comparison: ${tally.join(' | ')}`,
+          balanced
+            ? 'Law of Conservation of Mass satisfied: total atoms on reactants = products.'
+            : 'Adjust front stoichiometric coefficients (never change subscripts) until both sides match.',
+        ],
+      };
+    }
+  }
+
   return null;
 }
 
@@ -766,6 +891,193 @@ function tryPhysicsSolver(query: string): SubjectSolveResult | null {
     }
   }
 
+  // Work & Power: W = F * d * cos(theta), P = W / t
+  if (/\b(work|power)\b/.test(lower) && /\b(force|distance|displacement|time|joules?|watts?)\b/.test(lower)) {
+    const F = extractLabeledNumber(lower, ['force', 'f']) ?? extractUnitNumber(lower, ['newtons?', 'n']);
+    const d = extractLabeledNumber(lower, ['distance', 'displacement', 'd', 's']) ?? extractUnitNumber(lower, ['meters?', 'm']);
+    const t = extractLabeledNumber(lower, ['time', 't']) ?? extractUnitNumber(lower, ['s', 'sec', 'seconds?']);
+    const deg = extractLabeledNumber(lower, ['angle', 'theta', 'θ']) ?? 0;
+    const W_given = extractLabeledNumber(lower, ['work', 'w']) ?? extractUnitNumber(lower, ['joules?', 'j']);
+
+    if (F !== null && d !== null) {
+      const w = F * d * Math.cos((deg * Math.PI) / 180);
+      const p = t && t > 0 ? w / t : null;
+      return {
+        handled: true,
+        subjectId: 'phy',
+        title: 'Work & Power Solver',
+        answer: p !== null ? `Work W = ${fmt(w)} J, Power P = ${fmt(p)} W` : `Work W = ${fmt(w)} J`,
+        formula: 'W = F · d · cosθ   |   P = W / t',
+        steps: [
+          `W = ${F} N × ${d} m${deg !== 0 ? ` × cos(${deg}°)` : ''} = ${fmt(w)} J`,
+          ...(p !== null ? [`P = ${fmt(w)} J / ${t} s = ${fmt(p)} W`] : []),
+        ],
+      };
+    }
+    if (W_given !== null && t !== null && t > 0) {
+      const p = W_given / t;
+      return {
+        handled: true,
+        subjectId: 'phy',
+        title: 'Mechanical Power Solver',
+        answer: `Power P = ${fmt(p)} W`,
+        formula: 'P = W / t',
+        steps: [`P = ${W_given} J / ${t} s = ${fmt(p)} W`],
+      };
+    }
+  }
+
+  // Specific Heat Capacity Q = m * c * deltaT
+  if (/\b(specific\s+heat|calorimetry|heat\s+required|q\s*=\s*mc)\b/.test(lower)) {
+    const m = extractLabeledNumber(lower, ['mass', 'm']) ?? extractUnitNumber(lower, ['kg']);
+    const c = extractLabeledNumber(lower, ['c', 'specific heat']) ?? (lower.includes('water') ? 4184 : null);
+    let dt = extractLabeledNumber(lower, ['dt', 'delta t', 'temperature change']);
+    if (dt === null) {
+      const rangeM = lower.match(/from\s*(-?\d+(?:\.\d+)?)\s*(?:°?c|k)?\s*to\s*(-?\d+(?:\.\d+)?)/);
+      if (rangeM) dt = Math.abs(parseFloat(rangeM[2]) - parseFloat(rangeM[1]));
+    }
+    if (m !== null && c !== null && dt !== null) {
+      const Q = m * c * dt;
+      return {
+        handled: true,
+        subjectId: 'phy',
+        title: 'Specific Heat Capacity (Calorimetry)',
+        answer: `Heat Q = ${fmt(Q)} J (${fmt(Q / 1000)} kJ)`,
+        formula: 'Q = m · c · ΔT',
+        steps: [
+          `Given m = ${m} kg, c = ${c} J/(kg·K), ΔT = ${dt} K`,
+          `Q = ${m} × ${c} × ${dt} = ${fmt(Q)} J`,
+        ],
+      };
+    }
+  }
+
+  // Pressure: P = F / A or Hydrostatic P = rho * g * h
+  if (/\bpressure\b/.test(lower) && !lower.includes('ideal gas') && !lower.includes('boyle')) {
+    const F = extractLabeledNumber(lower, ['force', 'f']) ?? extractUnitNumber(lower, ['newtons?', 'n']);
+    const A = extractLabeledNumber(lower, ['area', 'a']) ?? extractUnitNumber(lower, ['m\\^2', 'm²', 'm2']);
+    if (F !== null && A !== null && A !== 0) {
+      return {
+        handled: true,
+        subjectId: 'phy',
+        title: 'Pressure Calculation',
+        answer: `Pressure P = ${fmt(F / A)} Pa`,
+        formula: 'P = F / A',
+        steps: [`P = ${F} N / ${A} m² = ${fmt(F / A)} Pa`],
+      };
+    }
+    const h = extractLabeledNumber(lower, ['depth', 'height', 'h']) ?? extractUnitNumber(lower, ['m', 'meters?']);
+    const rho = extractLabeledNumber(lower, ['density', 'rho', 'ρ']) ?? (lower.includes('water') ? 1000 : null);
+    const g = extractLabeledNumber(lower, ['gravity', 'g']) ?? 9.8;
+    if (h !== null && rho !== null) {
+      const P = rho * g * h;
+      return {
+        handled: true,
+        subjectId: 'phy',
+        title: 'Hydrostatic Fluid Pressure',
+        answer: `Gauge Pressure P = ${fmt(P)} Pa (${fmt(P / 1000)} kPa)`,
+        formula: 'P = ρ · g · h',
+        steps: [`P = ${rho} kg/m³ × ${g} m/s² × ${h} m = ${fmt(P)} Pa`],
+      };
+    }
+  }
+
+  // Simple Pendulum Period T = 2*pi*sqrt(L/g)
+  if (/\bpendulum\b/.test(lower)) {
+    const L = extractLabeledNumber(lower, ['length', 'l']) ?? extractUnitNumber(lower, ['m', 'meters?']);
+    const g = extractLabeledNumber(lower, ['gravity', 'g']) ?? 9.8;
+    if (L !== null && L > 0 && g > 0) {
+      const T = 2 * Math.PI * Math.sqrt(L / g);
+      return {
+        handled: true,
+        subjectId: 'phy',
+        title: 'Simple Pendulum Period',
+        answer: `Period T = ${fmt(T)} s (Frequency f = ${fmt(1 / T)} Hz)`,
+        formula: 'T = 2π√(L / g)   |   f = 1 / T',
+        steps: [`T = 2π × √(${L} / ${g}) = ${fmt(T)} s`],
+      };
+    }
+  }
+
+  // Half-Life Radioactive Decay: N = N0 * (1/2)^(t / tHalf)
+  if (/\bhalf[- ]?life\b/.test(lower)) {
+    const n0 = extractLabeledNumber(lower, ['initial', 'n0', 'start', 'mass']) ?? extractUnitNumber(lower, ['g', 'kg', 'mg']);
+    const tHalf = extractLabeledNumber(lower, ['half-life', 'half life', 't1/2']);
+    const t = extractLabeledNumber(lower, ['after', 'time', 'elapsed', 't']);
+    if (n0 !== null && tHalf !== null && t !== null && tHalf > 0) {
+      const cycles = t / tHalf;
+      const rem = n0 * Math.pow(0.5, cycles);
+      return {
+        handled: true,
+        subjectId: 'phy',
+        title: 'Radioactive Half-Life Decay',
+        answer: `Remaining = ${fmt(rem)} (after ${fmt(cycles)} half-lives)`,
+        formula: 'N(t) = N₀ · (½)^(t / t½)',
+        steps: [
+          `Number of half-lives n = ${t} / ${tHalf} = ${fmt(cycles)}`,
+          `Remaining = ${n0} × (0.5)^${fmt(cycles)} = ${fmt(rem)}`,
+        ],
+      };
+    }
+  }
+
+  // Transformer Vp / Vs = Np / Ns
+  if (/\btransformer\b/.test(lower)) {
+    const vp = extractLabeledNumber(lower, ['vp', 'primary voltage']);
+    const vs = extractLabeledNumber(lower, ['vs', 'secondary voltage']);
+    const np = extractLabeledNumber(lower, ['np', 'primary turns']);
+    const ns = extractLabeledNumber(lower, ['ns', 'secondary turns']);
+    if (vs === null && vp !== null && np !== null && ns !== null && np !== 0) {
+      const ans = vp * (ns / np);
+      return {
+        handled: true,
+        subjectId: 'phy',
+        title: 'Transformer Voltage Solver',
+        answer: `Secondary Voltage V_s = ${fmt(ans)} V`,
+        formula: 'V_s / V_p = N_s / N_p',
+        steps: [`V_s = ${vp} × (${ns} / ${np}) = ${fmt(ans)} V`],
+      };
+    }
+    if (vp === null && vs !== null && np !== null && ns !== null && ns !== 0) {
+      const ans = vs * (np / ns);
+      return {
+        handled: true,
+        subjectId: 'phy',
+        title: 'Transformer Voltage Solver',
+        answer: `Primary Voltage V_p = ${fmt(ans)} V`,
+        formula: 'V_p / V_s = N_p / N_s',
+        steps: [`V_p = ${vs} × (${np} / ${ns}) = ${fmt(ans)} V`],
+      };
+    }
+  }
+
+  // Mirror / Thin Lens equation: 1/f = 1/v + 1/u (mirror) or 1/f = 1/v - 1/u (lens)
+  if (/\b(mirror|lens)\b/.test(lower) && /\bfocal\b|\bu\s*=|\bf\s*=/.test(lower)) {
+    const isLens = lower.includes('lens');
+    const f = extractLabeledNumber(lower, ['focal length', 'f']);
+    const u = extractLabeledNumber(lower, ['object distance', 'u']);
+    const v = extractLabeledNumber(lower, ['image distance', 'v']);
+    if (v === null && f !== null && u !== null && f !== 0 && u !== 0) {
+      const invV = isLens ? 1 / f + 1 / u : 1 / f - 1 / u;
+      if (Math.abs(invV) > 1e-9) {
+        const ansV = 1 / invV;
+        const mag = isLens ? ansV / u : -ansV / u;
+        return {
+          handled: true,
+          subjectId: 'phy',
+          title: isLens ? 'Thin Lens Equation' : 'Spherical Mirror Equation',
+          answer: `Image distance v = ${fmt(ansV)}, Magnification m = ${fmt(mag)}`,
+          formula: isLens ? '1/f = 1/v − 1/u   |   m = v/u' : '1/f = 1/v + 1/u   |   m = −v/u',
+          steps: [
+            `Given f = ${f}, u = ${u}`,
+            `1/v = ${fmt(invV)} ⇒ v = ${fmt(ansV)}`,
+            `Magnification m = ${fmt(mag)}`,
+          ],
+        };
+      }
+    }
+  }
+
   return null;
 }
 
@@ -885,6 +1197,72 @@ function tryBiologySolver(query: string): SubjectSolveResult | null {
           `Secondary consumers (T3): ${fmt(e0 * 0.01)} (1%)`,
           `Tertiary consumers (T4): ${fmt(e0 * 0.001)} (0.1%)`,
         ],
+      };
+    }
+  }
+
+  // Microscope Magnification: M = Image / Actual
+  if (/\bmagnification\b/.test(lower) && (/\bimage\b/.test(lower) || /\bactual\b/.test(lower))) {
+    const img = extractLabeledNumber(lower, ['image', 'image size']);
+    const act = extractLabeledNumber(lower, ['actual', 'actual size', 'real']);
+    const mag = extractLabeledNumber(lower, ['magnification', 'mag', 'm']);
+    if (mag === null && img !== null && act !== null && act > 0) {
+      return {
+        handled: true,
+        subjectId: 'bio',
+        title: 'Microscope Magnification',
+        answer: `Magnification M = ${fmt(img / act)}×`,
+        formula: 'M = Image Size / Actual Size',
+        steps: [`M = ${img} / ${act} = ${fmt(img / act)}×`],
+      };
+    }
+    if (act === null && img !== null && mag !== null && mag > 0) {
+      return {
+        handled: true,
+        subjectId: 'bio',
+        title: 'Actual Specimen Size',
+        answer: `Actual Size = ${fmt(img / mag)} (same units as image)`,
+        formula: 'Actual Size = Image Size / Magnification',
+        steps: [`Actual Size = ${img} / ${mag} = ${fmt(img / mag)}`],
+      };
+    }
+  }
+
+  // Hardy-Weinberg Equilibrium: q2 = ..., q = ..., p = ...
+  if (/\bhardy[- ]?weinberg\b/.test(lower) || /\bq\^2\b|\bq2\b/.test(lower)) {
+    let q2 = extractLabeledNumber(lower, ['q\\^2', 'q2', 'recessive']);
+    if (q2 !== null && q2 > 1 && q2 <= 100) q2 /= 100;
+    const qDirect = extractLabeledNumber(lower, ['q']);
+    const q = q2 !== null && q2 >= 0 && q2 <= 1 ? Math.sqrt(q2) : qDirect !== null && qDirect >= 0 && qDirect <= 1 ? qDirect : null;
+    if (q !== null) {
+      const p = 1 - q;
+      return {
+        handled: true,
+        subjectId: 'bio',
+        title: 'Hardy-Weinberg Equilibrium',
+        answer: `p = ${fmt(p)}, q = ${fmt(q)} | Homozygous dom (p²) = ${fmt(p * p * 100)}%, Carriers (2pq) = ${fmt(2 * p * q * 100)}%, Recessive (q²) = ${fmt(q * q * 100)}%`,
+        formula: 'p + q = 1   |   p² + 2pq + q² = 1',
+        steps: [
+          `q = ${fmt(q)}, so dominant allele frequency p = 1 − q = ${fmt(p)}`,
+          `p² = ${fmt(p * p)}, 2pq = ${fmt(2 * p * q)}, q² = ${fmt(q * q)}`,
+        ],
+      };
+    }
+  }
+
+  // Cardiac Output: CO = HR * SV
+  if (/\bcardiac\s+output\b|\bstroke\s+volume\b/.test(lower)) {
+    const hr = extractLabeledNumber(lower, ['heart rate', 'hr', 'bpm']);
+    const sv = extractLabeledNumber(lower, ['stroke volume', 'sv']);
+    if (hr !== null && sv !== null) {
+      const co = hr * sv;
+      return {
+        handled: true,
+        subjectId: 'bio',
+        title: 'Cardiac Output',
+        answer: `Cardiac Output = ${fmt(co)} mL/min (${fmt(co / 1000)} L/min)`,
+        formula: 'CO = Heart Rate (HR) × Stroke Volume (SV)',
+        steps: [`CO = ${hr} beats/min × ${sv} mL/beat = ${fmt(co)} mL/min`],
       };
     }
   }

@@ -1,27 +1,39 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
+  CheckCircle2,
   Compass,
   Download,
+  Eraser,
   Eye,
   EyeOff,
+  Hand,
   Home,
   Keyboard,
   Pause,
+  PenTool,
   Play,
   Plus,
   Shapes,
   Sparkles,
   StickyNote,
+  Undo2,
+  Wand2,
   X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import type { InkTool, Stroke, StrokePoint } from '../types';
 import { dbGet, dbPut, uid } from '../db/studyDb';
 import { downloadFileOffline } from '../utils/nativeBridge';
+import { drawPaperPattern, renderStroke } from '../utils/canvasRender';
+import { recognizeStrokesOffline } from '../ocr/handwritingOcr';
+import { getSafeDpr } from '../utils/deviceMemory';
 import {
+  analyzeGraphExpression,
   evalAst,
+  normalizeHandwrittenEquation,
   parseGraphInput,
-  type ParsedGraphItem,
 } from '../utils/mathGraphParser';
 import { ScratchPadModal } from '../components/ScratchPadModal';
 
@@ -244,6 +256,19 @@ export const GraphingScreen: React.FC<GraphingScreenProps> = ({
   const [showKeypad, setShowKeypad] = useState(true);
   const [scratchOpen, setScratchOpen] = useState(false);
 
+  // Handwritten Equation Pad modal state
+  const [writeEqOpen, setWriteEqOpen] = useState(false);
+  const [eqStrokes, setEqStrokes] = useState<Stroke[]>([]);
+  const [eqTool, setEqTool] = useState<InkTool>('pen');
+  const [writtenLatex, setWrittenLatex] = useState('');
+  const [eqRecognizing, setEqRecognizing] = useState(false);
+  const eqCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const eqInkCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const eqActiveStrokeRef = useRef<Stroke | null>(null);
+  const eqPointerIdRef = useRef<number | null>(null);
+  const eqStrokesRef = useRef<Stroke[]>([]);
+  eqStrokesRef.current = eqStrokes;
+
   // Geometry builder inputs
   const [geoKind, setGeoKind] = useState<'segment' | 'circle' | 'triangle'>('triangle');
   const [geoX1, setGeoX1] = useState('0');
@@ -317,14 +342,25 @@ export const GraphingScreen: React.FC<GraphingScreenProps> = ({
     return () => window.clearTimeout(timer);
   }, [expressions, sliders, geometry, loaded]);
 
-  // Parse all expressions
+  // Parse & analyze syntax/variable consistency for all expressions
   const parsedList = useMemo(
     () =>
       expressions.map((ex) => ({
         ex,
         parsed: parseGraphInput(ex.latex),
+        diag: analyzeGraphExpression(ex.latex),
       })),
     [expressions]
+  );
+
+  const fixableCount = useMemo(
+    () => parsedList.filter((item) => item.diag.fixedExpression !== null).length,
+    [parsedList]
+  );
+
+  const writtenDiag = useMemo(
+    () => analyzeGraphExpression(writtenLatex),
+    [writtenLatex]
   );
 
   // Collect all active parameter names from current expressions
@@ -518,7 +554,7 @@ export const GraphingScreen: React.FC<GraphingScreenProps> = ({
   const drawGraph = useCallback(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const dpr = getSafeDpr(1.5);
     const W = canvasSize.w;
     const H = canvasSize.h;
     canvas.width = Math.round(W * dpr);
@@ -978,9 +1014,20 @@ export const GraphingScreen: React.FC<GraphingScreenProps> = ({
         const tw = ctx.measureText(tag).width + 16;
         const bx = Math.min(W - tw - 8, Math.max(8, sx + 10));
         const by = Math.max(10, sy - 32);
+        const r = 6;
+        const bh = 24;
         ctx.fillStyle = '#0f172a';
         ctx.beginPath();
-        ctx.roundRect(bx, by, tw, 24, 6);
+        ctx.moveTo(bx + r, by);
+        ctx.lineTo(bx + tw - r, by);
+        ctx.quadraticCurveTo(bx + tw, by, bx + tw, by + r);
+        ctx.lineTo(bx + tw, by + bh - r);
+        ctx.quadraticCurveTo(bx + tw, by + bh, bx + tw - r, by + bh);
+        ctx.lineTo(bx + r, by + bh);
+        ctx.quadraticCurveTo(bx, by + bh, bx, by + bh - r);
+        ctx.lineTo(bx, by + r);
+        ctx.quadraticCurveTo(bx, by, bx + r, by);
+        ctx.closePath();
         ctx.fill();
         ctx.fillStyle = '#ffffff';
         ctx.textAlign = 'left';
@@ -1257,6 +1304,134 @@ export const GraphingScreen: React.FC<GraphingScreenProps> = ({
     onToast('Saved graph as PNG');
   };
 
+  // --- Handwritten Equation Pad helpers ---
+  const EQ_PAD_W = 820;
+  const EQ_PAD_H = 260;
+
+  const drawEqPad = useCallback((liveStroke?: Stroke | null) => {
+    const canvas = eqCanvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    if (!eqInkCanvasRef.current) {
+      const off = document.createElement('canvas');
+      off.width = EQ_PAD_W;
+      off.height = EQ_PAD_H;
+      eqInkCanvasRef.current = off;
+    }
+    const inkCanvas = eqInkCanvasRef.current;
+    const inkCtx = inkCanvas.getContext('2d');
+    if (!inkCtx) return;
+
+    inkCtx.clearRect(0, 0, EQ_PAD_W, EQ_PAD_H);
+    const paintStroke = (s: Stroke) => {
+      if (s.tool === 'eraser') {
+        inkCtx.save();
+        inkCtx.globalCompositeOperation = 'destination-out';
+        renderStroke(inkCtx, { ...s, color: '#000000' });
+        inkCtx.restore();
+      } else {
+        renderStroke(inkCtx, s);
+      }
+    };
+    for (const s of eqStrokesRef.current) paintStroke(s);
+    if (liveStroke) paintStroke(liveStroke);
+
+    drawPaperPattern(ctx, EQ_PAD_W, EQ_PAD_H, 'grid');
+    ctx.drawImage(inkCanvas, 0, 0);
+  }, []);
+
+  useEffect(() => {
+    if (writeEqOpen) {
+      drawEqPad(null);
+    }
+  }, [writeEqOpen, eqStrokes, drawEqPad]);
+
+  const runEqOcr = async (strokesInput = eqStrokesRef.current) => {
+    if (!strokesInput.some((s) => s.tool === 'pen')) {
+      onToast('Write an equation first (e.g. y = x^2 - 4)');
+      return;
+    }
+    setEqRecognizing(true);
+    try {
+      const raw = await recognizeStrokesOffline(strokesInput);
+      const norm = normalizeHandwrittenEquation(raw);
+      if (norm) {
+        setWrittenLatex(norm);
+      } else {
+        onToast('Could not read ink — write slightly larger with spacing');
+      }
+    } finally {
+      setEqRecognizing(false);
+    }
+  };
+
+  const toEqPadPoint = (clientX: number, clientY: number, pressure: number): StrokePoint => {
+    const rect = eqCanvasRef.current!.getBoundingClientRect();
+    return {
+      x: ((clientX - rect.left) / rect.width) * EQ_PAD_W,
+      y: ((clientY - rect.top) / rect.height) * EQ_PAD_H,
+      p: pressure && pressure > 0 ? Math.min(1, Math.max(0.25, pressure)) : 0.6,
+    };
+  };
+
+  const handleEqPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.pointerType === 'touch' && !fingerDraw) {
+      onToast('Stylus-only mode: tap "Finger: On" to write with your finger');
+      return;
+    }
+    e.preventDefault();
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    const isBarrelEraser = e.pointerType === 'pen' && ((e.buttons & 32) === 32 || e.button === 5);
+    const effectiveTool: InkTool = isBarrelEraser ? 'eraser' : eqTool;
+    const stroke: Stroke = {
+      id: uid(),
+      tool: effectiveTool,
+      color: effectiveTool === 'eraser' ? '#000000' : '#1d2b3a',
+      width: effectiveTool === 'eraser' ? 24 : 3.4,
+      points: [toEqPadPoint(e.clientX, e.clientY, e.pressure)],
+    };
+    eqPointerIdRef.current = e.pointerId;
+    eqActiveStrokeRef.current = stroke;
+    drawEqPad(stroke);
+  };
+
+  const handleEqPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (eqPointerIdRef.current !== e.pointerId || !eqActiveStrokeRef.current) return;
+    e.preventDefault();
+    eqActiveStrokeRef.current.points.push(toEqPadPoint(e.clientX, e.clientY, e.pressure));
+    drawEqPad(eqActiveStrokeRef.current);
+  };
+
+  const handleEqPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (eqPointerIdRef.current !== e.pointerId || !eqActiveStrokeRef.current) return;
+    const done = eqActiveStrokeRef.current;
+    eqPointerIdRef.current = null;
+    eqActiveStrokeRef.current = null;
+    if (done.points.length === 1) {
+      done.points.push({ ...done.points[0], x: done.points[0].x + 0.5 });
+    }
+    const next = [...eqStrokesRef.current, done];
+    setEqStrokes(next);
+  };
+
+  const applyAllFixes = () => {
+    let fixedAny = 0;
+    setExpressions((prev) =>
+      prev.map((item) => {
+        const d = analyzeGraphExpression(item.latex);
+        if (d.fixedExpression) {
+          fixedAny++;
+          return { ...item, latex: d.fixedExpression };
+        }
+        return item;
+      })
+    );
+    if (fixedAny > 0) {
+      onToast(`Fixed ${fixedAny} equation${fixedAny > 1 ? 's' : ''}`);
+    }
+  };
+
   return (
     <div className="mx-auto flex max-w-[1380px] flex-col gap-3 pb-6">
       {/* Top Toolbar */}
@@ -1319,6 +1494,15 @@ export const GraphingScreen: React.FC<GraphingScreenProps> = ({
 
           <button
             type="button"
+            onClick={() => setWriteEqOpen(true)}
+            className="slate-btn-or flex min-h-[40px] items-center gap-1.5 rounded-xl px-3 text-xs font-semibold whitespace-nowrap"
+          >
+            <PenTool className="h-4 w-4" />
+            Write Eq
+          </button>
+
+          <button
+            type="button"
             onClick={() => setScratchOpen(true)}
             className="slate-btn flex min-h-[40px] items-center gap-1.5 rounded-xl px-3 text-xs font-semibold whitespace-nowrap"
           >
@@ -1365,24 +1549,40 @@ export const GraphingScreen: React.FC<GraphingScreenProps> = ({
             </div>
 
             {leftTab === 'equations' && (
-              <button
-                type="button"
-                onClick={() => addExpression('')}
-                className="slate-btn-or flex min-h-[36px] items-center gap-1 rounded-xl px-3 text-xs font-semibold whitespace-nowrap"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                Add
-              </button>
+              <div className="flex items-center gap-1.5">
+                {fixableCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={applyAllFixes}
+                    className="flex min-h-[36px] items-center gap-1 rounded-xl border border-amber-300 bg-amber-50 px-2.5 text-xs font-semibold text-amber-900 hover:bg-amber-100 whitespace-nowrap"
+                  >
+                    <Wand2 className="h-3.5 w-3.5" />
+                    Fix ({fixableCount})
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => addExpression('')}
+                  className="slate-btn-or flex min-h-[36px] items-center gap-1 rounded-xl px-3 text-xs font-semibold whitespace-nowrap"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Add
+                </button>
+              </div>
             )}
           </div>
 
           {leftTab === 'equations' ? (
             <div className="max-h-[430px] space-y-2 overflow-y-auto pr-0.5">
-              {parsedList.map(({ ex, parsed }, idx) => (
+              {parsedList.map(({ ex, diag }, idx) => (
                 <div
                   key={ex.id}
                   className={`rounded-2xl border p-2 transition ${
-                    activeId === ex.id
+                    diag.hasErrors && ex.latex.trim()
+                      ? 'border-rose-400 bg-rose-50/40'
+                      : diag.hasWarnings && ex.latex.trim()
+                      ? 'border-amber-400 bg-amber-50/40'
+                      : activeId === ex.id
                       ? 'border-[var(--or)] bg-[var(--or-soft)]/35'
                       : 'border-[var(--line)] bg-[var(--card2)]'
                   }`}
@@ -1428,7 +1628,13 @@ export const GraphingScreen: React.FC<GraphingScreenProps> = ({
                         )
                       }
                       placeholder="e.g. y = sin(x) or x^2+y^2=9"
-                      className="min-h-[38px] min-w-0 flex-1 rounded-xl border border-[var(--line)] bg-[var(--card)] px-2.5 font-mono text-sm text-[var(--ink)] focus:border-[var(--or)] focus:outline-none"
+                      className={`min-h-[38px] min-w-0 flex-1 rounded-xl border bg-[var(--card)] px-2.5 font-mono text-sm text-[var(--ink)] focus:outline-none ${
+                        diag.hasErrors && ex.latex.trim()
+                          ? 'border-rose-400 focus:border-rose-500'
+                          : diag.hasWarnings && ex.latex.trim()
+                          ? 'border-amber-400 focus:border-amber-500'
+                          : 'border-[var(--line)] focus:border-[var(--or)]'
+                      }`}
                     />
 
                     <button
@@ -1463,9 +1669,55 @@ export const GraphingScreen: React.FC<GraphingScreenProps> = ({
                     )}
                   </div>
 
-                  {parsed.type === 'invalid' && ex.latex.trim().length > 0 && (
-                    <div className="mt-1 pl-11 text-[11px] font-medium text-[var(--danger)]">
-                      {parsed.error}
+                  {/* Live Variable Error & Syntax Highlighting Feedback */}
+                  {diag.issues.length > 0 && ex.latex.trim().length > 0 && (
+                    <div className="mt-1.5 space-y-1 pl-9">
+                      <div className="overflow-x-auto rounded-lg border border-[var(--line)] bg-[var(--card)] px-2 py-1 font-mono text-xs whitespace-pre">
+                        {diag.spans.map((sp) => (
+                          <span
+                            key={`${sp.start}-${sp.end}`}
+                            className={
+                              sp.severity === 'error'
+                                ? 'rounded bg-rose-500/20 px-0.5 font-bold text-rose-700 underline decoration-rose-500 decoration-wavy underline-offset-2'
+                                : sp.severity === 'warning'
+                                ? 'rounded bg-amber-400/25 px-0.5 font-semibold text-amber-800 underline decoration-amber-500 decoration-wavy underline-offset-2'
+                                : 'text-[var(--ink)]'
+                            }
+                          >
+                            {sp.text}
+                          </span>
+                        ))}
+                      </div>
+                      {diag.issues.slice(0, 2).map((iss) => (
+                        <div
+                          key={iss.id}
+                          className={`flex items-start justify-between gap-2 text-[11px] leading-snug ${
+                            iss.severity === 'error' ? 'text-rose-700' : 'text-amber-800'
+                          }`}
+                        >
+                          <span className="flex items-start gap-1">
+                            <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
+                            <span>{iss.message}</span>
+                          </span>
+                          {(iss.suggestion || diag.fixedExpression) && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const replacement = diag.fixedExpression || iss.suggestion;
+                                if (!replacement) return;
+                                setExpressions((prev) =>
+                                  prev.map((item) =>
+                                    item.id === ex.id ? { ...item, latex: replacement } : item
+                                  )
+                                );
+                              }}
+                              className="shrink-0 rounded-lg border border-current/25 bg-white/80 px-2 py-0.5 font-mono text-[10px] font-bold hover:bg-white"
+                            >
+                              Fix: {diag.fixedExpression || iss.suggestion}
+                            </button>
+                          )}
+                        </div>
+                      ))}
                     </div>
                   )}
                 </div>
@@ -1767,6 +2019,200 @@ export const GraphingScreen: React.FC<GraphingScreenProps> = ({
           )}
         </section>
       </div>
+
+      {/* Handwrite Math Equation Modal with Syntax & Variable Error Highlighting */}
+      {writeEqOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 backdrop-blur-xs">
+          <div className="slate-card w-full max-w-2xl overflow-hidden shadow-2xl">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--line)] bg-[var(--card2)] px-4 py-3">
+              <div className="flex items-center gap-2">
+                <PenTool className="h-4 w-4 text-[var(--or)]" />
+                <div>
+                  <h3 className="font-serif-display text-lg italic text-[var(--ink)]">
+                    Write Equation to Graph
+                  </h3>
+                  <p className="text-[11px] text-[var(--mute)]">
+                    Write naturally (e.g. y = x^2 - 4). Variable errors and syntax issues highlight automatically.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setWriteEqOpen(false)}
+                aria-label="Close handwriting modal"
+                className="slate-btn flex h-9 w-9 items-center justify-center rounded-xl"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3 p-4">
+              {/* Pad Toolbar (Pen, Eraser, Undo, Finger toggle — zero bulk clear) */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setEqTool('pen')}
+                    className={`flex min-h-[36px] items-center gap-1 rounded-xl px-3 text-xs font-semibold ${
+                      eqTool === 'pen' ? 'slate-btn-inv' : 'slate-btn'
+                    }`}
+                  >
+                    <PenTool className="h-3.5 w-3.5" />
+                    Pen
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEqTool('eraser')}
+                    className={`flex min-h-[36px] items-center gap-1 rounded-xl px-3 text-xs font-semibold ${
+                      eqTool === 'eraser' ? 'slate-btn-inv' : 'slate-btn'
+                    }`}
+                  >
+                    <Eraser className="h-3.5 w-3.5" />
+                    Eraser
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEqStrokes((prev) => prev.slice(0, -1))}
+                    disabled={eqStrokes.length === 0}
+                    className="slate-btn flex min-h-[36px] items-center gap-1 rounded-xl px-3 text-xs font-medium disabled:opacity-40"
+                  >
+                    <Undo2 className="h-3.5 w-3.5" />
+                    Undo
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onToggleFingerDraw}
+                    className={`flex min-h-[36px] items-center gap-1 rounded-xl px-3 text-xs font-medium ${
+                      fingerDraw ? 'slate-btn-or' : 'slate-btn'
+                    }`}
+                  >
+                    <Hand className="h-3.5 w-3.5" />
+                    Finger: {fingerDraw ? 'On' : 'Off'}
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => void runEqOcr()}
+                  disabled={eqRecognizing || eqStrokes.length === 0}
+                  className="slate-btn-inv flex min-h-[36px] items-center gap-1.5 rounded-xl px-3.5 text-xs font-semibold disabled:opacity-45"
+                >
+                  <Sparkles className="h-3.5 w-3.5 text-[var(--or)]" />
+                  {eqRecognizing ? 'Reading…' : 'Read Handwriting'}
+                </button>
+              </div>
+
+              {/* Writing Pad Canvas */}
+              <div className="overflow-hidden rounded-2xl border border-[var(--line)] bg-white">
+                <canvas
+                  ref={eqCanvasRef}
+                  width={EQ_PAD_W}
+                  height={EQ_PAD_H}
+                  onPointerDown={handleEqPointerDown}
+                  onPointerMove={handleEqPointerMove}
+                  onPointerUp={handleEqPointerUp}
+                  onPointerCancel={handleEqPointerUp}
+                  className="block w-full cursor-crosshair"
+                  style={{ touchAction: 'none', aspectRatio: `${EQ_PAD_W} / ${EQ_PAD_H}` }}
+                />
+              </div>
+
+              {/* Recognized / Editable Equation + Live Highlight Diagnostics */}
+              <div className="space-y-2 rounded-2xl border border-[var(--line)] bg-[var(--card2)] p-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    value={writtenLatex}
+                    onChange={(e) => setWrittenLatex(e.target.value)}
+                    placeholder="Parsed equation appears here (or edit directly)"
+                    className="slate-input min-h-[40px] min-w-[200px] flex-1 px-3 font-mono text-sm"
+                  />
+                  {writtenDiag.fixedExpression && (
+                    <button
+                      type="button"
+                      onClick={() => setWrittenLatex(writtenDiag.fixedExpression!)}
+                      className="flex min-h-[40px] items-center gap-1 rounded-xl border border-amber-300 bg-amber-50 px-3 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+                    >
+                      <Wand2 className="h-3.5 w-3.5" />
+                      Auto-Fix
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={!writtenLatex.trim()}
+                    onClick={() => {
+                      const finalEq = writtenDiag.fixedExpression && !writtenDiag.isValid
+                        ? writtenDiag.fixedExpression
+                        : writtenLatex.trim();
+                      if (!finalEq) return;
+                      addExpression(finalEq);
+                      setLeftTab('equations');
+                      setWriteEqOpen(false);
+                      onToast(`Plotted ${finalEq}`);
+                    }}
+                    className="slate-btn-or flex min-h-[40px] items-center gap-1.5 rounded-xl px-4 text-xs font-semibold disabled:opacity-45"
+                  >
+                    <CheckCircle2 className="h-4 w-4" />
+                    Plot Equation
+                  </button>
+                </div>
+
+                {writtenLatex.trim().length > 0 && (
+                  <div className="space-y-1">
+                    <div className="overflow-x-auto rounded-lg border border-[var(--line)] bg-[var(--card)] px-2.5 py-1.5 font-mono text-xs whitespace-pre">
+                      {writtenDiag.spans.map((sp) => (
+                        <span
+                          key={`${sp.start}-${sp.end}`}
+                          className={
+                            sp.severity === 'error'
+                              ? 'rounded bg-rose-500/20 px-0.5 font-bold text-rose-700 underline decoration-rose-500 decoration-wavy underline-offset-2'
+                              : sp.severity === 'warning'
+                              ? 'rounded bg-amber-400/25 px-0.5 font-semibold text-amber-800 underline decoration-amber-500 decoration-wavy underline-offset-2'
+                              : 'text-[var(--ink)]'
+                          }
+                        >
+                          {sp.text}
+                        </span>
+                      ))}
+                    </div>
+                    {writtenDiag.issues.length === 0 ? (
+                      <div className="flex items-center gap-1.5 text-[11px] font-medium text-emerald-700">
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        Valid equation syntax and variables — ready to plot.
+                      </div>
+                    ) : (
+                      writtenDiag.issues.slice(0, 3).map((iss) => (
+                        <div
+                          key={iss.id}
+                          className={`flex items-center justify-between gap-2 text-[11px] ${
+                            iss.severity === 'error' ? 'text-rose-700' : 'text-amber-800'
+                          }`}
+                        >
+                          <span className="flex items-center gap-1">
+                            <AlertTriangle className="h-3 w-3 shrink-0" />
+                            <span>{iss.message}</span>
+                          </span>
+                          {(iss.suggestion || writtenDiag.fixedExpression) && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setWrittenLatex(writtenDiag.fixedExpression || iss.suggestion!)
+                              }
+                              className="shrink-0 rounded-lg border border-current/25 bg-white px-2 py-0.5 font-mono text-[10px] font-bold"
+                            >
+                              Fix: {writtenDiag.fixedExpression || iss.suggestion}
+                            </button>
+                          )}
+                        </div>
+                      ))
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Click-to-open Rough Work Scratch Pad */}
       <ScratchPadModal

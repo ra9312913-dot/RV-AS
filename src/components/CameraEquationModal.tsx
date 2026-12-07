@@ -4,6 +4,7 @@ import {
   recognizeMathFromFileOrDataUrl,
   recognizeMathFromImageData,
 } from '../ocr/mathImageOcr';
+import { recognizeImageDataWithOnnx } from '../ocr/onnxOcrEngine';
 
 interface CameraEquationModalProps {
   onClose: () => void;
@@ -83,7 +84,7 @@ export const CameraEquationModal: React.FC<CameraEquationModalProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const captureFromVideo = () => {
+  const captureFromVideo = async () => {
     const video = videoRef.current;
     if (!video || !video.videoWidth || !video.videoHeight) {
       onToast('Camera frame not ready yet');
@@ -114,7 +115,13 @@ export const CameraEquationModal: React.FC<CameraEquationModalProps> = ({
       ctx.drawImage(video, sx, sy, sw, sh, 0, 0, dw, dh);
       const imgData = ctx.getImageData(0, 0, dw, dh);
       const dataUrl = canvas.toDataURL('image/jpeg', 0.88);
-      const ocr = recognizeMathFromImageData(imgData);
+      let ocr = recognizeMathFromImageData(imgData);
+      if (!ocr.text || ocr.confidence < 0.72) {
+        const onnx = await recognizeImageDataWithOnnx(imgData);
+        if (onnx.ok && onnx.text && (!ocr.text || onnx.confidence > ocr.confidence)) {
+          ocr = { text: onnx.text, confidence: onnx.confidence, componentCount: ocr.componentCount || 1 };
+        }
+      }
 
       setCapturedUrl(dataUrl);
       setTranscribed(ocr.text);
@@ -139,7 +146,27 @@ export const CameraEquationModal: React.FC<CameraEquationModalProps> = ({
         reader.onerror = () => reject(reader.error || new Error('Failed to read image'));
         reader.readAsDataURL(file);
       });
-      const ocr = await recognizeMathFromFileOrDataUrl(file);
+      let ocr = await recognizeMathFromFileOrDataUrl(file);
+      if (!ocr.text || ocr.confidence < 0.72) {
+        const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+          const el = new Image();
+          el.onload = () => resolve(el);
+          el.onerror = () => reject(new Error('Image decode failed'));
+          el.src = dataUrl;
+        });
+        const c = document.createElement('canvas');
+        const scale = Math.min(1, 960 / Math.max(1, img.naturalWidth || img.width, img.naturalHeight || img.height));
+        c.width = Math.max(32, Math.round((img.naturalWidth || img.width) * scale));
+        c.height = Math.max(32, Math.round((img.naturalHeight || img.height) * scale));
+        const cx = c.getContext('2d');
+        if (cx) {
+          cx.drawImage(img, 0, 0, c.width, c.height);
+          const onnx = await recognizeImageDataWithOnnx(cx.getImageData(0, 0, c.width, c.height));
+          if (onnx.ok && onnx.text && (!ocr.text || onnx.confidence > ocr.confidence)) {
+            ocr = { text: onnx.text, confidence: onnx.confidence, componentCount: ocr.componentCount || 1 };
+          }
+        }
+      }
       setCapturedUrl(dataUrl);
       setTranscribed(ocr.text);
       setConfidence(ocr.confidence);

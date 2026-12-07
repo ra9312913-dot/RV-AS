@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { PDFDocumentProxy } from '../pdf/pdfjs';
 import {
   Download,
@@ -22,22 +22,28 @@ import {
   STICKY_COLORS,
   TextbookStickyOverlay,
 } from './TextbookStickyOverlay';
+import { getSafeDpr } from '../utils/deviceMemory';
 
 export type PdfOverlayTool = 'read' | InkTool | 'sticky';
+export type PdfFitMode = 'fit-width' | 'fit-page' | 'custom';
 
 interface AnnotatablePdfCanvasProps {
   pdfDoc: PDFDocumentProxy;
   pageNum: number;
   scale: number;
+  fitMode?: PdfFitMode;
   strokes: Stroke[];
   stickyNotes?: StickyNote[];
   fingerDraw: boolean;
   onToggleFingerDraw?: () => void;
   onChangeScale?: (nextScale: number) => void;
+  onChangeFitMode?: (mode: PdfFitMode) => void;
+  onEffectiveScaleChange?: (resolvedScale: number) => void;
   onChangeStrokes: (next: Stroke[]) => void;
   onChangeStickyNotes?: (next: StickyNote[]) => void;
   onToast: (msg: string) => void;
   hideToolbar?: boolean;
+  viewportClassName?: string;
   externalTool?: PdfOverlayTool;
   externalColor?: string;
   externalWidth?: number;
@@ -142,15 +148,19 @@ export const AnnotatablePdfCanvas: React.FC<AnnotatablePdfCanvasProps> = ({
   pdfDoc,
   pageNum,
   scale,
+  fitMode = 'custom',
   strokes,
   stickyNotes = [],
   fingerDraw,
   onToggleFingerDraw,
   onChangeScale,
+  onChangeFitMode,
+  onEffectiveScaleChange,
   onChangeStrokes,
   onChangeStickyNotes,
   onToast,
   hideToolbar = false,
+  viewportClassName,
   externalTool,
   externalColor,
   externalWidth,
@@ -158,6 +168,7 @@ export const AnnotatablePdfCanvas: React.FC<AnnotatablePdfCanvasProps> = ({
   focusStickyId,
   onInteract,
 }) => {
+  const viewerRef = useRef<HTMLDivElement | null>(null);
   const pdfCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const inkCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -170,7 +181,13 @@ export const AnnotatablePdfCanvas: React.FC<AnnotatablePdfCanvasProps> = ({
   const [straightMode, setStraightMode] = useState<boolean>(false);
   const [redoStack, setRedoStack] = useState<Stroke[]>([]);
   const [palmHintCount, setPalmHintCount] = useState(0);
-  const [dims, setDims] = useState<{ w: number; h: number }>({ w: 600, h: 800 });
+  const [containerSize, setContainerSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
+  const [baseDims, setBaseDims] = useState<{ w: number; h: number } | null>(null);
+  const [dims, setDims] = useState<{ w: number; h: number; dpr: number }>({
+    w: 600,
+    h: 800,
+    dpr: 1,
+  });
 
   const tool = externalTool ?? localTool;
   const activeStickyColor = externalStickyColor ?? stickyColor;
@@ -184,6 +201,81 @@ export const AnnotatablePdfCanvas: React.FC<AnnotatablePdfCanvasProps> = ({
   useEffect(() => {
     setRedoStack([]);
   }, [pageNum]);
+
+  // Measure the scrollable PDF viewport container so Fit Width / Fit Page adapt on tablet resize & rotation
+  useLayoutEffect(() => {
+    const el = viewerRef.current;
+    if (!el) return;
+
+    const measure = () => {
+      const nextW = Math.floor(el.clientWidth);
+      const nextH = Math.floor(el.clientHeight);
+      if (nextW <= 0) return;
+      setContainerSize((prev) =>
+        Math.abs(prev.w - nextW) < 2 && Math.abs(prev.h - nextH) < 2
+          ? prev
+          : { w: nextW, h: nextH }
+      );
+    };
+
+    measure();
+
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(measure);
+      ro.observe(el);
+    }
+    window.addEventListener('resize', measure);
+    window.addEventListener('orientationchange', measure);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', measure);
+      window.removeEventListener('orientationchange', measure);
+    };
+  }, []);
+
+  // Read unscaled PDF page dimensions (scale=1) so Fit Width & Fit Page scale accurately per page
+  useEffect(() => {
+    let cancelled = false;
+    pdfDoc
+      .getPage(pageNum)
+      .then((page) => {
+        if (cancelled) return;
+        const base = page.getViewport({ scale: 1 });
+        setBaseDims((prev) =>
+          prev &&
+          Math.abs(prev.w - base.width) < 0.5 &&
+          Math.abs(prev.h - base.height) < 0.5
+            ? prev
+            : { w: base.width, h: base.height }
+        );
+      })
+      .catch(() => {
+        // Render effect handles and surfaces page errors
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [pdfDoc, pageNum]);
+
+  const resolvedScale = useMemo(() => {
+    if (fitMode === 'custom') {
+      return Math.min(3.5, Math.max(0.3, scale));
+    }
+    if (!baseDims || containerSize.w <= 0) {
+      return scale;
+    }
+    // Reserve container padding + thin scrollbar allowance so Fit Width avoids horizontal overflow
+    const availW = Math.max(180, containerSize.w - 24);
+    const availH = Math.max(220, containerSize.h - 20);
+    const fitW = availW / baseDims.w;
+    const next = fitMode === 'fit-page' ? Math.min(fitW, availH / baseDims.h) : fitW;
+    return Math.min(3.0, Math.max(0.3, +next.toFixed(3)));
+  }, [fitMode, scale, baseDims, containerSize]);
+
+  useEffect(() => {
+    onEffectiveScaleChange?.(resolvedScale);
+  }, [resolvedScale, onEffectiveScaleChange]);
 
   const renderInkOverlay = useCallback((live?: Stroke | null) => {
     const canvas = inkCanvasRef.current;
@@ -202,8 +294,12 @@ export const AnnotatablePdfCanvas: React.FC<AnnotatablePdfCanvasProps> = ({
 
   const renderTaskRef = useRef<{ cancel: () => void } | null>(null);
 
-  // Render PDF page onto base canvas
+  // Render PDF page onto base canvas at HiDPI resolution while matching exact CSS fitted dimensions
   useEffect(() => {
+    if (fitMode !== 'custom' && (!baseDims || containerSize.w <= 0)) {
+      return;
+    }
+
     let cancelled = false;
     if (renderTaskRef.current) {
       try {
@@ -218,15 +314,22 @@ export const AnnotatablePdfCanvas: React.FC<AnnotatablePdfCanvasProps> = ({
       try {
         const page = await pdfDoc.getPage(pageNum);
         if (cancelled) return;
-        const viewport = page.getViewport({ scale });
+        const cssViewport = page.getViewport({ scale: resolvedScale });
+        const cssW = Math.max(1, Math.round(cssViewport.width));
+        const cssH = Math.max(1, Math.round(cssViewport.height));
+        const dpr = getSafeDpr(1.6);
+        const renderViewport = page.getViewport({ scale: resolvedScale * dpr });
+
         const canvas = pdfCanvasRef.current;
         if (!canvas) return;
         const ctx = canvas.getContext('2d');
         if (!ctx) return;
-        canvas.width = viewport.width;
-        canvas.height = viewport.height;
-        setDims({ w: viewport.width, h: viewport.height });
-        const task = page.render({ canvasContext: ctx, viewport });
+
+        canvas.width = Math.max(1, Math.round(renderViewport.width));
+        canvas.height = Math.max(1, Math.round(renderViewport.height));
+        setDims({ w: cssW, h: cssH, dpr });
+
+        const task = page.render({ canvasContext: ctx, viewport: renderViewport });
         renderTaskRef.current = task;
         await task.promise;
         renderTaskRef.current = null;
@@ -261,7 +364,7 @@ export const AnnotatablePdfCanvas: React.FC<AnnotatablePdfCanvasProps> = ({
         renderTaskRef.current = null;
       }
     };
-  }, [pdfDoc, pageNum, scale, renderInkOverlay, onToast]);
+  }, [pdfDoc, pageNum, resolvedScale, fitMode, baseDims, containerSize.w, renderInkOverlay, onToast]);
 
   useEffect(() => {
     renderInkOverlay(null);
@@ -385,7 +488,7 @@ export const AnnotatablePdfCanvas: React.FC<AnnotatablePdfCanvasProps> = ({
       activePointerIdRef.current = null;
       pinchRef.current = {
         dist: getTouchDist(e.touches[0], e.touches[1]),
-        scale,
+        scale: resolvedScale,
       };
     }
   };
@@ -395,7 +498,8 @@ export const AnnotatablePdfCanvas: React.FC<AnnotatablePdfCanvasProps> = ({
       e.preventDefault();
       const dist = getTouchDist(e.touches[0], e.touches[1]);
       const ratio = dist / Math.max(10, pinchRef.current.dist);
-      const next = Math.min(3, Math.max(0.55, +(pinchRef.current.scale * ratio).toFixed(2)));
+      const next = Math.min(3.5, Math.max(0.35, +(pinchRef.current.scale * ratio).toFixed(2)));
+      onChangeFitMode?.('custom');
       onChangeScale(next);
     }
   };
@@ -431,7 +535,7 @@ export const AnnotatablePdfCanvas: React.FC<AnnotatablePdfCanvasProps> = ({
     );
     setQuickFocusStickyId(note.id);
     onChangeStickyNotes([...stickyNotes, note]);
-    onToast('Pasted small sticky note — type or paste text');
+    onToast('Pasted sticky note — write with your stylus or tap Aa to type');
   };
 
   const handleExportAnnotatedPage = async () => {
@@ -447,10 +551,14 @@ export const AnnotatablePdfCanvas: React.FC<AnnotatablePdfCanvasProps> = ({
 
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, merged.width, merged.height);
-    ctx.drawImage(pdfCanvas, 0, 0);
-    ctx.drawImage(inkCanvas, 0, 0);
+    ctx.drawImage(pdfCanvas, 0, 0, merged.width, merged.height);
+    ctx.drawImage(inkCanvas, 0, 0, merged.width, merged.height);
     if (stickyNotes.length > 0) {
-      drawStickyNotesToExportCanvas(ctx, stickyNotes, merged.width, merged.height);
+      const exportScale = merged.width / Math.max(1, dims.w);
+      ctx.save();
+      ctx.scale(exportScale, exportScale);
+      drawStickyNotesToExportCanvas(ctx, stickyNotes, dims.w, dims.h);
+      ctx.restore();
     }
 
     await downloadFileOffline(
@@ -665,19 +773,22 @@ export const AnnotatablePdfCanvas: React.FC<AnnotatablePdfCanvasProps> = ({
 
       {!hideToolbar && tool === 'sticky' && (
         <div className="rounded-xl border border-[var(--line)] bg-[var(--card2)] px-3 py-1.5 text-xs text-[var(--mute)]">
-          Tap anywhere on the page to paste a small sticky note, or drag an existing sticky note by its top strip to reposition it.
+          Tap anywhere on the page to paste a sticky note — write directly with your stylus, or drag its top strip to reposition.
         </div>
       )}
 
       {/* Scrollable & Finger Pinch-Zoomable PDF + Synchronized Transparent Annotation Canvas + Sticky Notes */}
       <div
+        ref={viewerRef}
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
-        className="max-h-[68vh] overflow-auto rounded-xl border border-[var(--line)] bg-[var(--bg2)] p-2.5 text-center"
+        className={`flex overflow-auto rounded-xl border border-[var(--line)] bg-[var(--bg2)] p-2 ${
+          viewportClassName || 'h-[calc(100vh-14.5rem)] min-h-[420px] max-h-[82vh]'
+        }`}
       >
         <div
-          className="relative mx-auto inline-block shadow-md"
+          className="relative m-auto shrink-0 shadow-md"
           style={{ width: dims.w, height: dims.h }}
         >
           <canvas
@@ -687,8 +798,8 @@ export const AnnotatablePdfCanvas: React.FC<AnnotatablePdfCanvasProps> = ({
           />
           <canvas
             ref={inkCanvasRef}
-            width={dims.w}
-            height={dims.h}
+            width={Math.max(1, Math.round(dims.w * dims.dpr))}
+            height={Math.max(1, Math.round(dims.h * dims.dpr))}
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={finishStroke}
@@ -706,8 +817,10 @@ export const AnnotatablePdfCanvas: React.FC<AnnotatablePdfCanvasProps> = ({
               pageHeight={dims.h}
               placementActive={tool === 'sticky'}
               defaultColor={activeStickyColor}
+              fingerDraw={fingerDraw}
               focusNoteId={focusStickyId || quickFocusStickyId}
               onChangeNotes={onChangeStickyNotes}
+              onToast={onToast}
             />
           )}
         </div>

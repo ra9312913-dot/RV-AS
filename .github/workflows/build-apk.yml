@@ -46,19 +46,26 @@ jobs:
         working-directory: android
         run: gradle assembleDebug --no-daemon --stacktrace
 
-      - name: Publish Direct APK (No ZIP)
+      - name: Build Companion Fingerprint Registration APK
+        working-directory: fingerprint-enroller
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Publish Direct APKs (No ZIP)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           cp android/app/build/outputs/apk/debug/app-debug.apk Slate.apk
+          cp fingerprint-enroller/app/build/outputs/apk/debug/app-debug.apk Slate-Fingerprint.apk
           if gh release view latest >/dev/null 2>&1; then
-            gh release upload latest Slate.apk --clobber
+            gh release upload latest Slate.apk Slate-Fingerprint.apk --clobber
           else
-            gh release create latest Slate.apk --title "Slate Android App" --notes "Direct Slate APK download (no ZIP extraction needed)"
+            gh release create latest Slate.apk Slate-Fingerprint.apk --title "Slate Android App" --notes "Direct Slate APK and standalone Fingerprint Registration APK"
           fi
 
-      - name: Upload Slate APK Artifact
+      - name: Upload Slate APK Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: Slate-Android-APK
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: Slate-Android-APKs
+          path: |
+            android/app/build/outputs/apk/debug/app-debug.apk
+            fingerprint-enroller/app/build/outputs/apk/debug/app-debug.apk

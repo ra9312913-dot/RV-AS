@@ -149,6 +149,8 @@ export default defineConfig(() => {
           'pwa-512x512.png',
           'pwa-maskable-512x512.png',
           'pdf.worker.min.js',
+          'ort/ort-wasm-simd-threaded.wasm',
+          'ort/ort-wasm-simd-threaded.mjs',
         ],
         manifest: {
           id: '/',
@@ -187,8 +189,8 @@ export default defineConfig(() => {
           skipWaiting: true,
           clientsClaim: true,
           cleanupOutdatedCaches: true,
-          globPatterns: ['**/*.{js,mjs,css,html,ico,png,svg,woff,woff2}'],
-          maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
+          globPatterns: ['**/*.{js,mjs,css,html,ico,png,svg,woff,woff2,wasm}'],
+          maximumFileSizeToCacheInBytes: 20 * 1024 * 1024,
         },
         devOptions: {
           enabled: true,
@@ -222,6 +224,10 @@ export default defineConfig(() => {
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),
+        'onnxruntime-web/wasm': path.resolve(
+          __dirname,
+          'node_modules/onnxruntime-web/dist/ort.wasm.min.mjs'
+        ),
       },
     },
     server: {

@@ -7,6 +7,7 @@ import type {
   PracticalRecord,
   StudyLog,
   Subject,
+  TimetableSlot,
 } from '../types';
 
 const DB_NAME = 'studyapp';
@@ -165,10 +166,43 @@ export function hashPin(pin: string): string {
   return String(x);
 }
 
+export async function hashPassword(secret: string): Promise<string> {
+  const salted = 'slate-pw-v1:' + secret;
+  try {
+    if (typeof crypto !== 'undefined' && crypto.subtle && typeof TextEncoder !== 'undefined') {
+      const data = new TextEncoder().encode(salted);
+      const digest = await crypto.subtle.digest('SHA-256', data);
+      const bytes = Array.from(new Uint8Array(digest));
+      return 'sha256:' + bytes.map((b) => b.toString(16).padStart(2, '0')).join('');
+    }
+  } catch {
+    // Fallback for restricted HTTP WebViews
+  }
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < salted.length; i++) {
+    const ch = salted.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 0x01000193);
+    h2 = Math.imul(h2 ^ (ch + i), 0x85ebca6b);
+  }
+  return 'fnv:' + (h1 >>> 0).toString(16).padStart(8, '0') + (h2 >>> 0).toString(16).padStart(8, '0');
+}
+
+export async function verifyPassword(candidate: string, storedHash?: string): Promise<boolean> {
+  if (!storedHash || !candidate) return false;
+  if (storedHash.startsWith('sha256:') || storedHash.startsWith('fnv:')) {
+    const computed = await hashPassword(candidate);
+    if (computed === storedHash) return true;
+  }
+  return hashPin(candidate) === storedHash;
+}
+
 export async function loadSettings(): Promise<AppSettings> {
   const row = await dbGet<{ key: string; value: AppSettings }>('kv', 'settings');
   const val: AppSettings = (row && row.value) || {
     subjects: DEFAULT_SUBJECTS,
+    appLockEnabled: true,
+    fingerprintEnabled: true,
     keepAwake: false,
     fingerDraw: false,
     defaultPaper: 'ruled',
@@ -177,11 +211,22 @@ export async function loadSettings(): Promise<AppSettings> {
     val.subjects = DEFAULT_SUBJECTS;
   }
   if (!val.defaultPaper) val.defaultPaper = 'ruled';
+  if (val.appLockEnabled === undefined) val.appLockEnabled = true;
+  if (val.fingerprintEnabled === undefined) val.fingerprintEnabled = true;
   return val;
 }
 
 export async function saveSettings(settings: AppSettings): Promise<void> {
   await dbPut('kv', { key: 'settings', value: settings });
+}
+
+export async function loadTimetable(): Promise<TimetableSlot[]> {
+  const row = await dbGet<{ key: string; value: TimetableSlot[] }>('kv', 'daily_timetable_v1');
+  return Array.isArray(row?.value) ? row!.value : [];
+}
+
+export async function saveTimetable(slots: TimetableSlot[]): Promise<void> {
+  await dbPut('kv', { key: 'daily_timetable_v1', value: slots });
 }
 
 export async function getStorageInfo(): Promise<{
@@ -425,6 +470,7 @@ export interface FullBackupPayload {
   logs: StudyLog[];
   books: BookItem[];
   practicals?: PracticalRecord[];
+  timetable?: TimetableSlot[];
   textBlobs: Array<{ id: string; data: string; mimeType: string }>;
 }
 
@@ -435,6 +481,7 @@ export async function exportFullBackup(): Promise<FullBackupPayload> {
   const logs = await dbAll<StudyLog>('logs');
   const books = await dbAll<BookItem>('books');
   const practicals = await dbAll<PracticalRecord>('practicals');
+  const timetable = await loadTimetable();
   const blobs = await dbAll<BlobRecord>('blobs');
 
   const textBlobs = blobs
@@ -450,6 +497,7 @@ export async function exportFullBackup(): Promise<FullBackupPayload> {
     logs,
     books: books.filter((b) => b.format === 'txt'),
     practicals,
+    timetable,
     textBlobs,
   };
 }
@@ -464,5 +512,6 @@ export async function importFullBackup(payload: FullBackupPayload): Promise<void
   for (const l of payload.logs || []) await dbPut('logs', l);
   for (const b of payload.books || []) await dbPut('books', b);
   for (const pr of payload.practicals || []) await dbPut('practicals', pr);
+  if (Array.isArray(payload.timetable)) await saveTimetable(payload.timetable);
   for (const tb of payload.textBlobs || []) await dbPut('blobs', tb);
 }

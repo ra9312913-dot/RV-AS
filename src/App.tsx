@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { ChevronLeft, Home } from 'lucide-react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { ChevronLeft, Home, Lock } from 'lucide-react';
 import type { AppSettings, BookItem, Flashcard, NotebookPage, RouteEntry } from './types';
 import {
   dbAll,
@@ -14,24 +14,69 @@ import {
 } from './db/studyDb';
 import { HomeScreen } from './screens/HomeScreen';
 import { NotebookScreen } from './screens/NotebookScreen';
-import { TextbooksScreen } from './screens/TextbooksScreen';
-import { LibraryScreen } from './screens/LibraryScreen';
-import { PracticalRecordsScreen } from './screens/PracticalRecordsScreen';
-import { GraphingScreen } from './screens/GraphingScreen';
-import { AiTutorScreen } from './screens/AiTutorScreen';
-import { SearchScreen } from './screens/SearchScreen';
-import { StudyToolsScreen } from './screens/StudyToolsScreen';
-import { PythonScreen } from './screens/PythonScreen';
-import { SettingsScreen } from './screens/SettingsScreen';
 import { SplashScreen } from './components/SplashScreen';
+import { AppLockScreen } from './components/AppLockScreen';
+
+// Code-split heavy/secondary labs & tools to keep initial RAM usage lean on 3 GB Android tablets
+const TextbooksScreen = lazy(() =>
+  import('./screens/TextbooksScreen').then((m) => ({ default: m.TextbooksScreen }))
+);
+const LibraryScreen = lazy(() =>
+  import('./screens/LibraryScreen').then((m) => ({ default: m.LibraryScreen }))
+);
+const PracticalRecordsScreen = lazy(() =>
+  import('./screens/PracticalRecordsScreen').then((m) => ({ default: m.PracticalRecordsScreen }))
+);
+const ChemistryLabScreen = lazy(() =>
+  import('./screens/ChemistryLabScreen').then((m) => ({ default: m.ChemistryLabScreen }))
+);
+const AtomsNucleiScreen = lazy(() =>
+  import('./screens/AtomsNucleiScreen').then((m) => ({ default: m.AtomsNucleiScreen }))
+);
+const BiologyLabScreen = lazy(() =>
+  import('./screens/BiologyLabScreen').then((m) => ({ default: m.BiologyLabScreen }))
+);
+const RoboticsLabScreen = lazy(() =>
+  import('./screens/RoboticsLabScreen').then((m) => ({ default: m.RoboticsLabScreen }))
+);
+const OldMapsIndiaScreen = lazy(() =>
+  import('./screens/OldMapsIndiaScreen').then((m) => ({ default: m.OldMapsIndiaScreen }))
+);
+const GraphingScreen = lazy(() =>
+  import('./screens/GraphingScreen').then((m) => ({ default: m.GraphingScreen }))
+);
+const AiTutorScreen = lazy(() =>
+  import('./screens/AiTutorScreen').then((m) => ({ default: m.AiTutorScreen }))
+);
+const SearchScreen = lazy(() =>
+  import('./screens/SearchScreen').then((m) => ({ default: m.SearchScreen }))
+);
+const StudyToolsScreen = lazy(() =>
+  import('./screens/StudyToolsScreen').then((m) => ({ default: m.StudyToolsScreen }))
+);
+const TimetableScreen = lazy(() =>
+  import('./screens/TimetableScreen').then((m) => ({ default: m.TimetableScreen }))
+);
+const TestGeneratorScreen = lazy(() =>
+  import('./screens/TestGeneratorScreen').then((m) => ({ default: m.TestGeneratorScreen }))
+);
+const PythonScreen = lazy(() =>
+  import('./screens/PythonScreen').then((m) => ({ default: m.PythonScreen }))
+);
+const SettingsScreen = lazy(() =>
+  import('./screens/SettingsScreen').then((m) => ({ default: m.SettingsScreen }))
+);
 
 const HOME_ROUTE: RouteEntry = { name: 'home', title: 'Slate' };
 
 export default function App() {
   const [ready, setReady] = useState(false);
+  const [appUnlocked, setAppUnlocked] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [settings, setSettings] = useState<AppSettings>({
     subjects: DEFAULT_SUBJECTS,
+    appLockEnabled: true,
+    fingerprintEnabled: true,
     keepAwake: false,
     fingerDraw: false,
     defaultPaper: 'ruled',
@@ -82,6 +127,9 @@ export default function App() {
         }
         if (!mounted) return;
         setSettings(loaded);
+        if (loaded.appLockEnabled === false) {
+          setAppUnlocked(true);
+        }
         await Promise.all([refreshCounts(), minSplash]);
         if (!mounted) return;
         setReady(true);
@@ -203,6 +251,17 @@ export default function App() {
     return <SplashScreen />;
   }
 
+  if (settings.appLockEnabled !== false && !appUnlocked) {
+    return (
+      <AppLockScreen
+        settings={settings}
+        onSaveSettings={handleSaveSettings}
+        onUnlock={() => setAppUnlocked(true)}
+        onToast={showToast}
+      />
+    );
+  }
+
   return (
     <div id="app" className="flex h-full flex-col text-[var(--ink)]">
       {/* Frosted Editorial Top Bar matching Slate-mono interface */}
@@ -221,119 +280,199 @@ export default function App() {
           {current.title}
         </div>
 
-        <button
-          type="button"
-          onClick={goHome}
-          className="slate-pill"
-        >
-          <Home className="h-[18px] w-[18px]" />
-          Home
-        </button>
+        <div className="flex items-center gap-2">
+          {settings.appLockEnabled !== false && (
+            <button
+              type="button"
+              onClick={() => setAppUnlocked(false)}
+              title="Lock App"
+              aria-label="Lock App"
+              className="slate-pill"
+            >
+              <Lock className="h-[16px] w-[16px] text-[var(--or)]" />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={goHome}
+            className="slate-pill"
+          >
+            <Home className="h-[18px] w-[18px]" />
+            Home
+          </button>
+        </div>
       </header>
 
       {/* Main Scrollable Viewport */}
       <main
         ref={screenRef}
-        className="flex-1 overflow-y-auto px-4 py-6 sm:px-6 sm:py-8 pb-[calc(48px+env(safe-area-inset-bottom,0px))]"
+        className={
+          current.name === 'robotics' || current.name === 'oldmaps'
+            ? 'flex-1 overflow-y-auto p-0'
+            : 'flex-1 overflow-y-auto px-4 py-6 sm:px-6 sm:py-8 pb-[calc(48px+env(safe-area-inset-bottom,0px))]'
+        }
       >
-        {current.name === 'home' && (
-          <HomeScreen
-            settings={settings}
-            counts={counts}
-            onNavigate={navigate}
-            onToggleFingerDraw={handleToggleFingerDraw}
-            onToast={showToast}
-          />
-        )}
+        <Suspense
+          fallback={
+            <div className="mx-auto flex max-w-md flex-col items-center justify-center py-24 text-center text-sm text-[var(--mute)]">
+              Loading module...
+            </div>
+          }
+        >
+          {current.name === 'home' && (
+            <HomeScreen
+              settings={settings}
+              counts={counts}
+              onNavigate={navigate}
+              onToggleFingerDraw={handleToggleFingerDraw}
+              onToast={showToast}
+            />
+          )}
 
-        {current.name === 'notebook' && current.subject && (
-          <NotebookScreen
-            subject={
-              settings.subjects.find((s) => s.id === current.subject!.id) || current.subject
-            }
-            settings={settings}
-            initialPageId={current.initialId}
-            onToggleFingerDraw={handleToggleFingerDraw}
-            onNavigate={navigate}
-            onToast={showToast}
-            onDataChange={refreshCounts}
-          />
-        )}
+          {current.name === 'notebook' && current.subject && (
+            <NotebookScreen
+              subject={
+                settings.subjects.find((s) => s.id === current.subject!.id) || current.subject
+              }
+              settings={settings}
+              initialPageId={current.initialId}
+              onToggleFingerDraw={handleToggleFingerDraw}
+              onNavigate={navigate}
+              onToast={showToast}
+              onDataChange={refreshCounts}
+            />
+          )}
 
-        {current.name === 'textbooks' && (
-          <TextbooksScreen
-            settings={settings}
-            initialBookId={current.initialId}
-            initialPage={current.initialPage}
-            onToggleFingerDraw={handleToggleFingerDraw}
-            onNavigate={navigate}
-            onToast={showToast}
-            onDataChange={refreshCounts}
-          />
-        )}
+          {current.name === 'textbooks' && (
+            <TextbooksScreen
+              settings={settings}
+              initialBookId={current.initialId}
+              initialPage={current.initialPage}
+              onToggleFingerDraw={handleToggleFingerDraw}
+              onNavigate={navigate}
+              onToast={showToast}
+              onDataChange={refreshCounts}
+            />
+          )}
 
-        {current.name === 'library' && (
-          <LibraryScreen
-            initialStoryId={current.initialId}
-            fingerDraw={!!settings.fingerDraw}
-            onToggleFingerDraw={handleToggleFingerDraw}
-            onToast={showToast}
-            onDataChange={refreshCounts}
-          />
-        )}
+          {current.name === 'library' && (
+            <LibraryScreen
+              initialStoryId={current.initialId}
+              fingerDraw={!!settings.fingerDraw}
+              onToggleFingerDraw={handleToggleFingerDraw}
+              onToast={showToast}
+              onDataChange={refreshCounts}
+            />
+          )}
 
-        {current.name === 'practicals' && (
-          <PracticalRecordsScreen
-            settings={settings}
-            onToggleFingerDraw={handleToggleFingerDraw}
-            onToast={showToast}
-          />
-        )}
+          {current.name === 'practicals' && (
+            <PracticalRecordsScreen
+              settings={settings}
+              onToggleFingerDraw={handleToggleFingerDraw}
+              onOpenChemLab={(labId, practicalId) =>
+                navigate({
+                  name: 'chemlab',
+                  title: 'Virtual Chemistry Lab',
+                  initialId: labId,
+                  linkedPracticalId: practicalId,
+                })
+              }
+              onToast={showToast}
+            />
+          )}
 
-        {current.name === 'graph' && (
-          <GraphingScreen
-            fingerDraw={!!settings.fingerDraw}
-            onToggleFingerDraw={handleToggleFingerDraw}
-            onToast={showToast}
-          />
-        )}
+          {current.name === 'chemlab' && (
+            <ChemistryLabScreen
+              initialLabId={current.initialId}
+              initialLinkedPracticalId={current.linkedPracticalId}
+              onOpenPracticals={() =>
+                navigate({ name: 'practicals', title: 'Practical Records' })
+              }
+              onToast={showToast}
+            />
+          )}
 
-        {current.name === 'ai' && (
-          <AiTutorScreen
-            settings={settings}
-            initialSubject={current.subject}
-            initialPrompt={current.initialPrompt}
-            onToggleFingerDraw={handleToggleFingerDraw}
-            onNavigate={navigate}
-            onToast={showToast}
-            onDataChange={refreshCounts}
-          />
-        )}
+          {current.name === 'atoms' && <AtomsNucleiScreen onToast={showToast} />}
 
-        {current.name === 'search' && (
-          <SearchScreen settings={settings} onNavigate={navigate} />
-        )}
+          {current.name === 'biolab' && <BiologyLabScreen onToast={showToast} />}
 
-        {current.name === 'study' && (
-          <StudyToolsScreen
-            settings={settings}
-            onToggleFingerDraw={handleToggleFingerDraw}
-            onToast={showToast}
-            onDataChange={refreshCounts}
-          />
-        )}
+          {current.name === 'robotics' && (
+            <RoboticsLabScreen initialBoardId={current.initialId} />
+          )}
 
-        {current.name === 'python' && <PythonScreen onToast={showToast} />}
+          {current.name === 'humanbody' && (
+            <BiologyLabScreen initialModule="humanbody" onToast={showToast} />
+          )}
 
-        {current.name === 'settings' && (
-          <SettingsScreen
-            settings={settings}
-            onSaveSettings={handleSaveSettings}
-            onCancelGate={goHome}
-            onToast={showToast}
-            onDataChange={refreshCounts}
-          />
-        )}
+          {current.name === 'oldmaps' && (
+            <OldMapsIndiaScreen
+              fingerDraw={!!settings.fingerDraw}
+              onToggleFingerDraw={handleToggleFingerDraw}
+              onToast={showToast}
+            />
+          )}
+
+          {current.name === 'graph' && (
+            <GraphingScreen
+              fingerDraw={!!settings.fingerDraw}
+              onToggleFingerDraw={handleToggleFingerDraw}
+              onToast={showToast}
+            />
+          )}
+
+          {current.name === 'ai' && (
+            <AiTutorScreen
+              settings={settings}
+              initialSubject={current.subject}
+              initialPrompt={current.initialPrompt}
+              onToggleFingerDraw={handleToggleFingerDraw}
+              onNavigate={navigate}
+              onToast={showToast}
+              onDataChange={refreshCounts}
+            />
+          )}
+
+          {current.name === 'search' && (
+            <SearchScreen settings={settings} onNavigate={navigate} />
+          )}
+
+          {current.name === 'study' && (
+            <StudyToolsScreen
+              settings={settings}
+              initialTab={current.initialId === 'cards' ? 'cards' : 'timer'}
+              onToggleFingerDraw={handleToggleFingerDraw}
+              onToast={showToast}
+              onDataChange={refreshCounts}
+            />
+          )}
+
+          {current.name === 'timetable' && (
+            <TimetableScreen settings={settings} onToast={showToast} />
+          )}
+
+          {current.name === 'testgen' && (
+            <TestGeneratorScreen
+              settings={settings}
+              onToggleFingerDraw={handleToggleFingerDraw}
+              onNavigate={navigate}
+              onToast={showToast}
+              onDataChange={refreshCounts}
+            />
+          )}
+
+          {current.name === 'python' && <PythonScreen onToast={showToast} />}
+
+          {current.name === 'settings' && (
+            <SettingsScreen
+              settings={settings}
+              onSaveSettings={handleSaveSettings}
+              onCancelGate={goHome}
+              onLockNow={() => setAppUnlocked(false)}
+              onToast={showToast}
+              onDataChange={refreshCounts}
+            />
+          )}
+        </Suspense>
       </main>
 
       {/* Toast Notification */}

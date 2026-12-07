@@ -10,6 +10,7 @@ import {
 } from '../pdf/pdfjs';
 import {
   AlertCircle,
+  Bluetooth,
   Bookmark,
   BookmarkCheck,
   BookText,
@@ -27,7 +28,14 @@ import {
 import type { BlobRecord, BookItem, Stroke } from '../types';
 import { dbAll, dbDel, dbGet, dbPut, fmtBytes, uid } from '../db/studyDb';
 import { ConfirmModal } from '../components/PinModal';
-import { AnnotatablePdfCanvas } from '../components/AnnotatablePdfCanvas';
+import { AnnotatablePdfCanvas, type PdfFitMode } from '../components/AnnotatablePdfCanvas';
+import { BluetoothImportModal } from '../components/BluetoothImportModal';
+import {
+  getSafePdfIndexLimit,
+  MAX_EXTRACTED_TEXT_CHARS,
+  MAX_OFFLINE_IMPORT_BYTES,
+  toExactArrayBuffer,
+} from '../utils/deviceMemory';
 
 interface LibraryScreenProps {
   initialStoryId?: string;
@@ -57,13 +65,28 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
   const [pdfLoading, setPdfLoading] = useState(false);
   const [pdfError, setPdfError] = useState<string | null>(null);
   const [pageNum, setPageNum] = useState(1);
-  const [scale, setScale] = useState(1.25);
+  const [scale, setScale] = useState(1.0);
+  const [fitMode, setFitMode] = useState<PdfFitMode>('fit-width');
+  const [effectiveScale, setEffectiveScale] = useState(1.0);
   const [showBookmarks, setShowBookmarks] = useState(false);
   const [jumpInput, setJumpInput] = useState('');
   const [importing, setImporting] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<BookItem | null>(null);
+  const [btOpen, setBtOpen] = useState(false);
   const fileRef = useRef<HTMLInputElement | null>(null);
   const openSeqRef = useRef(0);
+  const pdfDocRef = useRef<PDFDocumentProxy | null>(null);
+
+  useEffect(() => {
+    return () => {
+      try {
+        pdfDocRef.current?.destroy?.();
+      } catch {
+        // Ignore cleanup
+      }
+      pdfDocRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     dbAll<BookItem>('books').then((all) => {
@@ -81,6 +104,12 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
 
   const openItem = async (item: BookItem, jumpToPage?: number) => {
     const seq = ++openSeqRef.current;
+    try {
+      await pdfDocRef.current?.destroy?.();
+    } catch {
+      // Ignore cleanup
+    }
+    pdfDocRef.current = null;
     setPdfDoc(null);
     setPdfError(null);
     setBody('');
@@ -97,8 +126,17 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
           throw new Error('Stored PDF file data is missing or empty.');
         }
         const doc = await loadPdfDocument(bytes);
-        if (seq !== openSeqRef.current) return;
+        if (seq !== openSeqRef.current) {
+          try {
+            await doc.destroy();
+          } catch {
+            // Ignore stale cleanup
+          }
+          return;
+        }
+        pdfDocRef.current = doc;
         setPdfDoc(doc);
+        setFitMode('fit-width');
         const target = jumpToPage || item.lastPage || 1;
         setPageNum(Math.min(Math.max(1, target), doc.numPages));
       } catch (err) {
@@ -174,28 +212,37 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
       const title = rawName.replace(/\.(pdf|txt|md)$/i, '') || 'Untitled Document';
 
       if (pdfDetected) {
+        if (file.size > MAX_OFFLINE_IMPORT_BYTES) {
+          throw new Error('PDF exceeds 32 MB limit for 3 GB RAM tablets');
+        }
         const bytes = await readFileAsBytes(file);
-        const storedBuffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+        const storedBuffer = toExactArrayBuffer(bytes);
         const doc = await loadPdfDocument(bytes);
-        const pageTexts = await extractPdfTextPages(doc, 250);
+        const pageTexts = await extractPdfTextPages(doc, getSafePdfIndexLimit(bytes.byteLength));
+        const totalPages = doc.numPages;
+        try {
+          await doc.destroy();
+        } catch {
+          // Ignore PDF cleanup
+        }
         const item: BookItem = {
           id,
           kind: 'story',
           title,
           author: 'Local PDF',
           format: 'pdf',
-          totalPages: doc.numPages,
+          totalPages,
           lastPage: 1,
           size: file.size || bytes.byteLength,
           addedAt: Date.now(),
           pageTexts,
-          extractedText: pageTexts.join('\n').slice(0, 300000),
+          extractedText: pageTexts.join('\n').slice(0, MAX_EXTRACTED_TEXT_CHARS),
           bookmarks: [],
         };
         await dbPut('books', item);
         await dbPut('blobs', { id, data: storedBuffer, mimeType: 'application/pdf' } as BlobRecord);
         setBooks((prev) => [item, ...prev]);
-        onToast(`Added PDF (${doc.numPages} pages) to Library`);
+        onToast(`Added PDF (${totalPages} pages) to Library`);
       } else {
         const text = await readFileAsText(file);
         const item: BookItem = {
@@ -245,7 +292,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
     const isPdfItem = activeBook.format === 'pdf';
 
     return (
-      <div className="mx-auto max-w-5xl space-y-4 pb-8">
+      <div className={`mx-auto ${isPdfItem ? 'max-w-7xl space-y-2.5 pb-6' : 'max-w-5xl space-y-4 pb-8'}`}>
         <div className="slate-card flex flex-wrap items-center justify-between gap-2 p-3">
           <div className="flex min-w-0 items-center gap-2">
             <button
@@ -294,7 +341,11 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setScale((s) => Math.max(0.55, +(s - 0.2).toFixed(2)))}
+                  onClick={() => {
+                    const next = Math.max(0.35, +((effectiveScale || scale) - 0.15).toFixed(2));
+                    setFitMode('custom');
+                    setScale(next);
+                  }}
                   aria-label="Zoom out"
                   className="slate-btn flex min-h-[42px] min-w-[42px] items-center justify-center rounded-xl"
                 >
@@ -302,19 +353,43 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setScale(1.25)}
+                  onClick={() => setFitMode('fit-width')}
                   className="min-h-[42px] px-2 text-xs font-medium text-[var(--ink)] tabular-nums"
-                  title="Reset zoom"
+                  title="Reset to Fit Width"
                 >
-                  {Math.round(scale * 100)}%
+                  {Math.round((effectiveScale || scale) * 100)}%
                 </button>
                 <button
                   type="button"
-                  onClick={() => setScale((s) => Math.min(3.0, +(s + 0.2).toFixed(2)))}
+                  onClick={() => {
+                    const next = Math.min(3.0, +((effectiveScale || scale) + 0.15).toFixed(2));
+                    setFitMode('custom');
+                    setScale(next);
+                  }}
                   aria-label="Zoom in"
                   className="slate-btn flex min-h-[42px] min-w-[42px] items-center justify-center rounded-xl"
                 >
                   <ZoomIn className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFitMode('fit-width')}
+                  className={`min-h-[42px] shrink-0 rounded-xl px-3 text-xs font-medium whitespace-nowrap transition ${
+                    fitMode === 'fit-width' ? 'slate-btn-inv' : 'slate-btn'
+                  }`}
+                  title="Fit PDF to screen width"
+                >
+                  Fit Width
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFitMode('fit-page')}
+                  className={`min-h-[42px] shrink-0 rounded-xl px-3 text-xs font-medium whitespace-nowrap transition ${
+                    fitMode === 'fit-page' ? 'slate-btn-inv' : 'slate-btn'
+                  }`}
+                  title="Fit whole PDF page on screen"
+                >
+                  Fit Page
                 </button>
                 <button
                   type="button"
@@ -470,15 +545,19 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
               </button>
             </div>
           ) : pdfDoc ? (
-            <div className="slate-card p-3">
+            <div className="slate-card p-2 sm:p-3">
               <AnnotatablePdfCanvas
                 pdfDoc={pdfDoc}
                 pageNum={pageNum}
                 scale={scale}
+                fitMode={fitMode}
                 strokes={activeBook.annotations?.[pageNum] || []}
                 fingerDraw={fingerDraw}
+                viewportClassName="h-[calc(100vh-13.5rem)] min-h-[440px] max-h-[82vh]"
                 onToggleFingerDraw={onToggleFingerDraw}
                 onChangeScale={setScale}
+                onChangeFitMode={setFitMode}
+                onEffectiveScaleChange={setEffectiveScale}
                 onChangeStrokes={handleSaveAnnotations}
                 onToast={onToast}
               />
@@ -513,7 +592,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
             Import PDFs, stories, or reading guides (.pdf, .txt, .md) for 100% offline reading &amp; highlighting.
           </p>
         </div>
-        <div>
+        <div className="flex flex-wrap items-center gap-2">
           <input
             ref={fileRef}
             type="file"
@@ -529,6 +608,15 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
           >
             <FileUp className="h-4 w-4" />
             {importing ? 'Importing PDF...' : 'Add PDF or Book'}
+          </button>
+          <button
+            type="button"
+            onClick={() => setBtOpen(true)}
+            className="slate-btn flex min-h-[46px] shrink-0 items-center gap-2 rounded-full px-4 text-sm font-semibold whitespace-nowrap"
+            title="Import PDFs or study books directly via Bluetooth"
+          >
+            <Bluetooth className="h-4 w-4 text-[var(--or)]" />
+            Bluetooth
           </button>
         </div>
       </div>
@@ -584,6 +672,17 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
           onCancel={() => setConfirmDelete(null)}
         />
       )}
+
+      <BluetoothImportModal
+        open={btOpen}
+        mode="library"
+        onClose={() => setBtOpen(false)}
+        onImportedBook={(item) => {
+          setBooks((prev) => [item, ...prev]);
+          onDataChange();
+        }}
+        onToast={onToast}
+      />
     </div>
   );
 };

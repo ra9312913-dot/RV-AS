@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowUpRight,
+  Bluetooth,
   Bot,
   Box,
   Calculator,
@@ -11,6 +12,7 @@ import {
   Compass,
   Download,
   Eraser,
+  FileText,
   Grid,
   Hand,
   Highlighter,
@@ -21,18 +23,17 @@ import {
   Plus,
   Redo2,
   Ruler,
-  ScanText,
   Square,
   StickyNote as StickyIcon,
   Triangle,
   Type,
   Undo2,
+  Usb,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
 import type { AppSettings, InkTool, NotebookPage, PaperStyle, RouteEntry, Stroke, Subject } from '../types';
 import { dbAll, dbPut, uid } from '../db/studyDb';
-import { recognizeStrokesOffline } from '../ocr/handwritingOcr';
 import { downloadFileOffline } from '../utils/nativeBridge';
 import { LOGICAL_H, LOGICAL_W, renderNotebookPageToCanvas } from '../utils/canvasRender';
 import { StylusCanvas } from '../components/StylusCanvas';
@@ -40,6 +41,8 @@ import { InlineTextbookPane, type PdfHistoryHandle } from '../components/InlineT
 import type { PdfOverlayTool } from '../components/AnnotatablePdfCanvas';
 import { MathsAssistantPanel } from '../components/MathsAssistantPanel';
 import { MATH_SYMBOL_GROUPS, type GeometryTool } from '../utils/geometryTools';
+import { UsbImportModal } from '../components/UsbImportModal';
+import { BluetoothImportModal } from '../components/BluetoothImportModal';
 
 type UnifiedTool = PdfOverlayTool | 'type';
 
@@ -79,6 +82,21 @@ function isMathsSubject(subject: Subject): boolean {
   return subject.id === 'mat' || /math|geom|trig|calc|alg/i.test(subject.name);
 }
 
+function isLanguageSubject(subject: Subject): boolean {
+  if (subject.id === 'eng' || subject.id === 'hin') return true;
+  return /\b(english|hindi|french|spanish|german|sanskrit|tamil|telugu|kannada|malayalam|marathi|bengali|urdu|arabic|latin|language|literature|grammar|reading|writing)\b/i.test(
+    subject.name
+  );
+}
+
+function isScienceSubject(subject: Subject): boolean {
+  if (isLanguageSubject(subject)) return false;
+  if (['phy', 'che', 'bio', 'mat', 'sci', 'cs'].includes(subject.id)) return true;
+  return /phys|chem|bio|math|geom|trig|calc|alg|sci|comp|astro|geo|econ|stat/i.test(
+    subject.name
+  );
+}
+
 export const NotebookScreen: React.FC<NotebookScreenProps> = ({
   subject,
   settings,
@@ -89,6 +107,7 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
   onDataChange,
 }) => {
   const isMath = isMathsSubject(subject);
+  const isScience = isScienceSubject(subject);
   const [pages, setPages] = useState<NotebookPage[]>([]);
   const [activeId, setActiveId] = useState<string>('');
   const [showNotes, setShowNotes] = useState(false);
@@ -103,21 +122,21 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
   const [notesZoom, setNotesZoom] = useState<number>(1);
   const [redoStack, setRedoStack] = useState<Stroke[]>([]);
   const [activeTarget, setActiveTarget] = useState<'notebook' | 'textbook'>('notebook');
-  const [ocrBusy, setOcrBusy] = useState(false);
   const [activeTextBoxId, setActiveTextBoxId] = useState<string | null>(null);
 
-  // Maths & Geometry Toolkit states
-  const [showGeoBar, setShowGeoBar] = useState<boolean>(isMath);
+  // Science & Maths Geometry Toolkit states
+  const [showGeoBar, setShowGeoBar] = useState<boolean>(isScience && isMath);
   const [geometryTool, setGeometryTool] = useState<GeometryTool | null>(null);
   const [dashedLine, setDashedLine] = useState<boolean>(false);
-  const [snapToGrid, setSnapToGrid] = useState<boolean>(isMath);
+  const [snapToGrid, setSnapToGrid] = useState<boolean>(isScience && isMath);
   const [showRuler, setShowRuler] = useState<boolean>(false);
   const [showProtractor, setShowProtractor] = useState<boolean>(false);
   const [showMathsPanel, setShowMathsPanel] = useState<boolean>(false);
+  const [usbOpen, setUsbOpen] = useState<boolean>(false);
+  const [btOpen, setBtOpen] = useState<boolean>(false);
 
   const pagesRef = useRef<NotebookPage[]>([]);
   pagesRef.current = pages;
-  const lastOcrSigRef = useRef<Record<string, string>>({});
 
   const notebookCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const pdfActionsRef = useRef<PdfHistoryHandle>({
@@ -126,9 +145,16 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
   });
 
   useEffect(() => {
-    setShowGeoBar(isMath);
-    setSnapToGrid(isMath);
-  }, [subject.id, isMath]);
+    setShowGeoBar(isScience && isMath);
+    setSnapToGrid(isScience && isMath);
+    if (!isScience) {
+      setGeometryTool(null);
+      setDashedLine(false);
+      setShowRuler(false);
+      setShowProtractor(false);
+      setShowMathsPanel(false);
+    }
+  }, [subject.id, isMath, isScience]);
 
   useEffect(() => {
     let mounted = true;
@@ -140,13 +166,18 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
 
       if (!mounted) return;
       if (filtered.length === 0) {
+        const defaultPaper =
+          !isScience && (settings.defaultPaper === 'axes' || settings.defaultPaper === 'isometric')
+            ? 'ruled'
+            : settings.defaultPaper || 'ruled';
         const first: NotebookPage = {
           id: uid(),
           subjectId: subject.id,
           title: '1',
-          paper: isMath && (!settings.defaultPaper || settings.defaultPaper === 'ruled')
-            ? 'grid'
-            : settings.defaultPaper || 'ruled',
+          paper:
+            isScience && isMath && (!settings.defaultPaper || settings.defaultPaper === 'ruled')
+              ? 'grid'
+              : defaultPaper,
           strokes: [],
           textNote: '',
           createdAt: Date.now(),
@@ -167,7 +198,7 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
     return () => {
       mounted = false;
     };
-  }, [subject.id, initialPageId, settings.defaultPaper, onDataChange, isMath]);
+  }, [subject.id, initialPageId, settings.defaultPaper, onDataChange, isMath, isScience]);
 
   const activePage = pages.find((p) => p.id === activeId) || pages[0];
 
@@ -187,89 +218,6 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
   const updatePage = async (patch: Partial<NotebookPage>) => {
     if (!activePage) return;
     await patchPageById(activePage.id, patch);
-  };
-
-  const penStrokeSig = activePage
-    ? activePage.strokes
-        .filter((s) => !s.geometric && (s.tool === 'pen' || s.tool === 'eraser'))
-        .map((s) => `${s.tool}:${s.points.length}`)
-        .join('|')
-    : '';
-
-  useEffect(() => {
-    if (!activePage) return;
-    const pageId = activePage.id;
-    const strokesSnapshot = activePage.strokes;
-    const penCount = strokesSnapshot.filter((s) => s.tool === 'pen' && !s.geometric).length;
-
-    if (penCount === 0) {
-      lastOcrSigRef.current[pageId] = penStrokeSig;
-      if (activePage.ocrText) {
-        void patchPageById(pageId, { ocrText: '' });
-      }
-      return;
-    }
-
-    if (
-      lastOcrSigRef.current[pageId] === penStrokeSig &&
-      activePage.ocrText !== undefined
-    ) {
-      return;
-    }
-
-    let cancelled = false;
-    const timer = window.setTimeout(async () => {
-      setOcrBusy(true);
-      try {
-        const text = await recognizeStrokesOffline(strokesSnapshot);
-        if (cancelled) return;
-        lastOcrSigRef.current[pageId] = penStrokeSig;
-        const latest = pagesRef.current.find((p) => p.id === pageId);
-        if (latest && text !== (latest.ocrText ?? '')) {
-          await patchPageById(pageId, { ocrText: text });
-        } else if (latest && latest.ocrText === undefined) {
-          await patchPageById(pageId, { ocrText: text });
-        }
-      } finally {
-        if (!cancelled) setOcrBusy(false);
-      }
-    }, 850);
-
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [activePage?.id, penStrokeSig]);
-
-  const handleRunOcrNow = async () => {
-    if (!activePage) return;
-    const penCount = activePage.strokes.filter((s) => s.tool === 'pen' && !s.geometric).length;
-    if (penCount === 0) {
-      await patchPageById(activePage.id, { ocrText: '' });
-      onToast('Write with the pen first to scan handwriting');
-      return;
-    }
-    setOcrBusy(true);
-    try {
-      const text = await recognizeStrokesOffline(activePage.strokes);
-      lastOcrSigRef.current[activePage.id] = penStrokeSig;
-      await patchPageById(activePage.id, { ocrText: text });
-      onToast(
-        text
-          ? 'Handwriting recognized & indexed'
-          : 'Could not detect clear words in ink strokes'
-      );
-    } finally {
-      setOcrBusy(false);
-    }
-  };
-
-  const handleCopyOcrToNotes = async () => {
-    if (!activePage?.ocrText?.trim()) return;
-    const existing = activePage.textNote.trim();
-    const combined = existing ? `${existing}\n${activePage.ocrText}` : activePage.ocrText;
-    await patchPageById(activePage.id, { textNote: combined });
-    onToast('Added recognized text to Typed Notes');
   };
 
   const handleStampToCanvas = async (text: string) => {
@@ -313,11 +261,16 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
 
   const handleAddPage = async () => {
     const nextNum = pages.length + 1;
+    const preferredPaper = activePage?.paper || settings.defaultPaper || 'ruled';
+    const safePaper =
+      !isScience && (preferredPaper === 'axes' || preferredPaper === 'isometric')
+        ? 'ruled'
+        : preferredPaper;
     const created: NotebookPage = {
       id: uid(),
       subjectId: subject.id,
       title: String(nextNum),
-      paper: activePage?.paper || settings.defaultPaper || 'ruled',
+      paper: safePaper,
       strokes: [],
       textNote: '',
       createdAt: Date.now(),
@@ -377,9 +330,12 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
   const activeColors = tool === 'highlighter' ? HIGHLIGHT_COLORS : INK_COLORS;
   const currentColor = tool === 'highlighter' ? hiColor : penColor;
   const notebookTool: InkTool = tool === 'read' || tool === 'type' || tool === 'sticky' ? 'pen' : tool;
+  const paperOptions = isScience
+    ? PAPER_OPTIONS
+    : PAPER_OPTIONS.filter((p) => p.id !== 'axes' && p.id !== 'isometric');
 
   return (
-    <div className={`mx-auto space-y-2.5 pb-6 ${dualView ? 'max-w-[1440px]' : 'max-w-6xl'}`}>
+    <div className={`mx-auto space-y-2.5 pb-6 ${dualView ? 'max-w-[1600px]' : 'max-w-6xl'}`}>
       {/* Row 1: Page Tabs & Mode Switches */}
       <div className="slate-card flex flex-wrap items-center justify-between gap-2 p-2.5">
         <div className="flex flex-wrap items-center gap-2">
@@ -399,7 +355,7 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
                   setActiveId(p.id);
                   setRedoStack([]);
                 }}
-                className={`min-h-[40px] min-w-[40px] rounded-xl px-3 text-sm font-semibold tabular-nums whitespace-nowrap shrink-0 transition ${
+                className={`min-h-[44px] min-w-[44px] rounded-xl px-3.5 text-sm font-semibold tabular-nums whitespace-nowrap shrink-0 transition ${
                   p.id === activePage.id ? 'slate-btn-inv' : 'slate-btn'
                 }`}
               >
@@ -411,41 +367,45 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
               onClick={handleAddPage}
               aria-label="Add new page"
               title="Add page"
-              className="slate-btn-or flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl px-2.5 text-sm font-semibold whitespace-nowrap shrink-0"
+              className="slate-btn-or flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl px-3 text-sm font-semibold whitespace-nowrap shrink-0"
             >
               <Plus className="h-4 w-4" />
             </button>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setShowGeoBar((v) => !v)}
-            className={`flex min-h-[42px] items-center gap-1.5 rounded-xl px-3.5 text-sm font-medium whitespace-nowrap shrink-0 transition ${
-              showGeoBar ? 'slate-btn-inv' : 'slate-btn'
-            }`}
-          >
-            <Compass className="h-4 w-4 text-[var(--or)]" />
-            Geometry
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowMathsPanel((v) => !v)}
-            className={`flex min-h-[42px] items-center gap-1.5 rounded-xl px-3.5 text-sm font-medium whitespace-nowrap shrink-0 transition ${
-              showMathsPanel ? 'slate-btn-inv' : 'slate-btn'
-            }`}
-          >
-            <Calculator className="h-4 w-4" />
-            Calc &amp; Formulas
-          </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {isScience && (
+            <>
+              <button
+                type="button"
+                onClick={() => setShowGeoBar((v) => !v)}
+                className={`flex min-h-[44px] items-center gap-1.5 rounded-xl px-3.5 text-sm font-medium whitespace-nowrap shrink-0 transition ${
+                  showGeoBar ? 'slate-btn-inv' : 'slate-btn'
+                }`}
+              >
+                <Compass className="h-4 w-4 text-[var(--or)]" />
+                Geometry
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowMathsPanel((v) => !v)}
+                className={`flex min-h-[44px] items-center gap-1.5 rounded-xl px-3.5 text-sm font-medium whitespace-nowrap shrink-0 transition ${
+                  showMathsPanel ? 'slate-btn-inv' : 'slate-btn'
+                }`}
+              >
+                <Calculator className="h-4 w-4" />
+                Calc &amp; Formulas
+              </button>
+            </>
+          )}
           <button
             type="button"
             onClick={() => {
               setDualView((v) => !v);
               if (dualView) setActiveTarget('notebook');
             }}
-            className={`flex min-h-[42px] items-center gap-1.5 rounded-xl px-3.5 text-sm font-medium whitespace-nowrap shrink-0 transition ${
+            className={`flex min-h-[44px] items-center gap-1.5 rounded-xl px-3.5 text-sm font-medium whitespace-nowrap shrink-0 transition ${
               dualView ? 'slate-btn-or' : 'slate-btn'
             }`}
           >
@@ -454,13 +414,31 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
           </button>
           <button
             type="button"
+            onClick={() => setUsbOpen(true)}
+            className="slate-btn flex min-h-[44px] items-center gap-1.5 rounded-xl px-3.5 text-sm font-medium whitespace-nowrap shrink-0"
+            title="Import notes or reference PDFs directly from USB drive"
+          >
+            <Usb className="h-4 w-4 text-[var(--or)]" />
+            USB
+          </button>
+          <button
+            type="button"
+            onClick={() => setBtOpen(true)}
+            className="slate-btn flex min-h-[44px] items-center gap-1.5 rounded-xl px-3.5 text-sm font-medium whitespace-nowrap shrink-0"
+            title="Receive or send notes & reference PDFs via Bluetooth"
+          >
+            <Bluetooth className="h-4 w-4 text-[var(--or)]" />
+            Bluetooth
+          </button>
+          <button
+            type="button"
             onClick={() => setShowNotes((v) => !v)}
-            className={`flex min-h-[42px] items-center gap-1.5 rounded-xl px-3.5 text-sm font-medium whitespace-nowrap shrink-0 ${
+            className={`flex min-h-[44px] items-center gap-1.5 rounded-xl px-3.5 text-sm font-medium whitespace-nowrap shrink-0 ${
               showNotes ? 'slate-btn-inv' : 'slate-btn'
             }`}
           >
-            <ScanText className="h-4 w-4" />
-            Notes &amp; OCR
+            <FileText className="h-4 w-4" />
+            Typed Notes
           </button>
           <button
             type="button"
@@ -471,7 +449,7 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
                 subject,
               })
             }
-            className="slate-btn-inv flex min-h-[42px] items-center gap-1.5 rounded-xl px-3.5 text-sm font-medium whitespace-nowrap shrink-0"
+            className="slate-btn-inv flex min-h-[44px] items-center gap-1.5 rounded-xl px-3.5 text-sm font-medium whitespace-nowrap shrink-0"
           >
             <Bot className="h-4 w-4 text-[var(--or)]" />
             Novi AI
@@ -480,15 +458,15 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
       </div>
 
       {/* Row 2: ONE Unified Stylus Bar for BOTH Notebook & Side Textbook */}
-      <div className="slate-card flex flex-wrap items-center justify-between gap-2 p-2">
-        <div className="flex flex-wrap items-center gap-1.5">
+      <div className="slate-card flex flex-wrap items-center justify-between gap-2.5 p-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() => {
               setTool('pen');
               setGeometryTool(null);
             }}
-            className={`flex min-h-[42px] items-center gap-1.5 rounded-xl px-3 text-sm font-medium whitespace-nowrap shrink-0 transition ${
+            className={`flex min-h-[44px] items-center gap-1.5 rounded-xl px-3.5 text-sm font-medium whitespace-nowrap shrink-0 transition ${
               tool === 'pen' && !geometryTool ? 'slate-btn-inv' : 'slate-btn'
             }`}
           >
@@ -501,7 +479,7 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
               setTool('highlighter');
               setGeometryTool(null);
             }}
-            className={`flex min-h-[42px] items-center gap-1.5 rounded-xl px-3 text-sm font-medium whitespace-nowrap shrink-0 transition ${
+            className={`flex min-h-[44px] items-center gap-1.5 rounded-xl px-3.5 text-sm font-medium whitespace-nowrap shrink-0 transition ${
               tool === 'highlighter' ? 'slate-btn-inv' : 'slate-btn'
             }`}
           >
@@ -514,7 +492,7 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
               setTool('eraser');
               setGeometryTool(null);
             }}
-            className={`flex min-h-[42px] items-center gap-1.5 rounded-xl px-3 text-sm font-medium whitespace-nowrap shrink-0 transition ${
+            className={`flex min-h-[44px] items-center gap-1.5 rounded-xl px-3.5 text-sm font-medium whitespace-nowrap shrink-0 transition ${
               tool === 'eraser' ? 'slate-btn-inv' : 'slate-btn'
             }`}
           >
@@ -527,7 +505,7 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
               setTool('type');
               setGeometryTool(null);
             }}
-            className={`flex min-h-[42px] items-center gap-1.5 rounded-xl px-3 text-sm font-medium whitespace-nowrap shrink-0 transition ${
+            className={`flex min-h-[44px] items-center gap-1.5 rounded-xl px-3.5 text-sm font-medium whitespace-nowrap shrink-0 transition ${
               tool === 'type' ? 'slate-btn-or' : 'slate-btn'
             }`}
             title="Tap anywhere on the notebook page to type with keyboard"
@@ -543,7 +521,7 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
                   setTool('read');
                   setGeometryTool(null);
                 }}
-                className={`flex min-h-[42px] items-center gap-1.5 rounded-xl px-3 text-sm font-medium whitespace-nowrap shrink-0 transition ${
+                className={`flex min-h-[44px] items-center gap-1.5 rounded-xl px-3.5 text-sm font-medium whitespace-nowrap shrink-0 transition ${
                   tool === 'read' ? 'slate-btn-or' : 'slate-btn'
                 }`}
                 title="Scroll PDF with stylus without marking"
@@ -558,7 +536,7 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
                   setGeometryTool(null);
                   setActiveTarget('textbook');
                 }}
-                className={`flex min-h-[42px] items-center gap-1.5 rounded-xl px-3 text-sm font-medium whitespace-nowrap shrink-0 transition ${
+                className={`flex min-h-[44px] items-center gap-1.5 rounded-xl px-3.5 text-sm font-medium whitespace-nowrap shrink-0 transition ${
                   tool === 'sticky' ? 'slate-btn-or' : 'slate-btn'
                 }`}
                 title="Tap on the side textbook page to paste a small sticky note"
@@ -571,15 +549,15 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
 
           {tool !== 'eraser' && tool !== 'read' && tool !== 'sticky' && (
             <>
-              <div className="mx-0.5 h-6 w-px bg-[var(--line)]" />
-              <div className="flex items-center gap-1.5 px-1">
+              <div className="mx-0.5 h-7 w-px bg-[var(--line)]" />
+              <div className="flex items-center gap-2 px-1">
                 {activeColors.map((c) => (
                   <button
                     key={c}
                     type="button"
                     aria-label={`Select color ${c}`}
                     onClick={() => (tool === 'highlighter' ? setHiColor(c) : setPenColor(c))}
-                    className={`h-8 w-8 rounded-full border-2 transition ${
+                    className={`h-10 w-10 rounded-full border-2 transition ${
                       currentColor === c
                         ? 'scale-110 border-[var(--ink)] ring-2 ring-[var(--or)]/50'
                         : 'border-white shadow-sm'
@@ -591,7 +569,7 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
             </>
           )}
 
-          <div className="flex items-center gap-1 px-1">
+          <div className="flex items-center gap-1.5 px-1">
             {[
               { label: 'Fine', val: 2.5 },
               { label: 'Med', val: 4.5 },
@@ -601,7 +579,7 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
                 key={sz.label}
                 type="button"
                 onClick={() => setWidth(sz.val)}
-                className={`min-h-[38px] rounded-lg px-2.5 text-xs font-medium ${
+                className={`min-h-[44px] rounded-xl px-3 text-xs font-semibold ${
                   width === sz.val ? 'slate-btn-or' : 'slate-btn'
                 }`}
               >
@@ -612,13 +590,13 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
         </div>
 
         {/* Shared History, Paper, Stylus/Finger Mode, Notes Zoom & Export */}
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-2">
           {dualView && (
-            <div className="flex items-center rounded-xl border border-[var(--line)] bg-[var(--bg)] p-0.5 text-xs font-medium">
+            <div className="flex items-center rounded-xl border border-[var(--line)] bg-[var(--bg)] p-1 text-xs font-medium">
               <button
                 type="button"
                 onClick={() => setActiveTarget('textbook')}
-                className={`min-h-[36px] rounded-lg px-2.5 ${
+                className={`min-h-[40px] rounded-lg px-3 ${
                   activeTarget === 'textbook' ? 'slate-btn-or' : 'text-[var(--mute)]'
                 }`}
               >
@@ -627,7 +605,7 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
               <button
                 type="button"
                 onClick={() => setActiveTarget('notebook')}
-                className={`min-h-[36px] rounded-lg px-2.5 ${
+                className={`min-h-[40px] rounded-lg px-3 ${
                   activeTarget === 'notebook' ? 'slate-btn-inv' : 'text-[var(--mute)]'
                 }`}
               >
@@ -640,7 +618,7 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
             type="button"
             onClick={handleUnifiedUndo}
             aria-label="Undo"
-            className="slate-btn flex min-h-[42px] min-w-[42px] items-center justify-center rounded-xl"
+            className="slate-btn flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl"
             title={dualView ? `Undo (${activeTarget})` : 'Undo'}
           >
             <Undo2 className="h-4 w-4" />
@@ -650,18 +628,22 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
             onClick={handleUnifiedRedo}
             disabled={redoStack.length === 0 || (dualView && activeTarget === 'textbook')}
             aria-label="Redo"
-            className="slate-btn flex min-h-[42px] min-w-[42px] items-center justify-center rounded-xl disabled:opacity-40"
+            className="slate-btn flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl disabled:opacity-40"
           >
             <Redo2 className="h-4 w-4" />
           </button>
 
           <select
             aria-label="Paper style"
-            value={activePage.paper}
+            value={
+              !isScience && (activePage.paper === 'axes' || activePage.paper === 'isometric')
+                ? 'ruled'
+                : activePage.paper
+            }
             onChange={(e) => updatePage({ paper: e.target.value as PaperStyle })}
-            className="slate-input min-h-[42px] px-2.5 text-xs font-medium"
+            className="slate-input min-h-[44px] px-3 text-sm font-medium"
           >
-            {PAPER_OPTIONS.map((p) => (
+            {paperOptions.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.label}
               </option>
@@ -671,28 +653,28 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
           <button
             type="button"
             onClick={onToggleFingerDraw}
-            className={`flex min-h-[42px] items-center gap-1 rounded-xl px-2.5 text-xs font-medium whitespace-nowrap shrink-0 transition ${
+            className={`flex min-h-[44px] items-center gap-1.5 rounded-xl px-3.5 text-xs font-semibold whitespace-nowrap shrink-0 transition ${
               settings.fingerDraw ? 'slate-btn-or' : 'slate-btn-inv'
             }`}
             title="Toggle palm rejection (Stylus-only vs Finger + Stylus)"
           >
-            <Hand className="h-3.5 w-3.5" />
+            <Hand className="h-4 w-4" />
             {settings.fingerDraw ? 'Finger: On' : 'Stylus Only'}
           </button>
 
-          <div className="flex items-center gap-0.5 rounded-xl border border-[var(--line)] bg-[var(--bg)] px-1">
+          <div className="flex items-center gap-1 rounded-xl border border-[var(--line)] bg-[var(--bg)] px-1">
             <button
               type="button"
               onClick={() => setNotesZoom((z) => Math.max(0.75, +(z - 0.25).toFixed(2)))}
               aria-label="Zoom out notes"
-              className="flex min-h-[38px] min-w-[34px] items-center justify-center rounded-lg text-[var(--ink)]"
+              className="flex min-h-[44px] min-w-[40px] items-center justify-center rounded-lg text-[var(--ink)]"
             >
-              <ZoomOut className="h-3.5 w-3.5" />
+              <ZoomOut className="h-4 w-4" />
             </button>
             <button
               type="button"
               onClick={() => setNotesZoom(1)}
-              className="min-h-[38px] px-1 text-xs font-medium text-[var(--ink)] tabular-nums"
+              className="min-h-[44px] px-1.5 text-xs font-semibold text-[var(--ink)] tabular-nums"
               title="Reset notes zoom"
             >
               {Math.round(notesZoom * 100)}%
@@ -701,9 +683,9 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
               type="button"
               onClick={() => setNotesZoom((z) => Math.min(3, +(z + 0.25).toFixed(2)))}
               aria-label="Zoom in notes"
-              className="flex min-h-[38px] min-w-[34px] items-center justify-center rounded-lg text-[var(--ink)]"
+              className="flex min-h-[44px] min-w-[40px] items-center justify-center rounded-lg text-[var(--ink)]"
             >
-              <ZoomIn className="h-3.5 w-3.5" />
+              <ZoomIn className="h-4 w-4" />
             </button>
           </div>
 
@@ -711,7 +693,7 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
             type="button"
             onClick={handleExportPng}
             aria-label="Export PNG"
-            className="slate-btn flex min-h-[42px] min-w-[42px] items-center justify-center rounded-xl"
+            className="slate-btn flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl"
             title="Save page as PNG"
           >
             <Download className="h-4 w-4" />
@@ -719,10 +701,10 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
         </div>
       </div>
 
-      {/* Row 3: Geometry & Precision Instruments Bar */}
-      {showGeoBar && (
-        <div className="slate-card flex flex-wrap items-center justify-between gap-2 p-2">
-          <div className="flex flex-wrap items-center gap-1">
+      {/* Row 3: Geometry & Precision Instruments Bar (Science & Maths Notebooks Only) */}
+      {isScience && showGeoBar && (
+        <div className="slate-card flex flex-wrap items-center justify-between gap-2 p-2.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             {GEOMETRY_SHAPES.map((g) => {
               const active = geometryTool === g.id && tool === 'pen';
               return (
@@ -737,7 +719,7 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
                       setGeometryTool(g.id);
                     }
                   }}
-                  className={`flex min-h-[40px] items-center gap-1.5 rounded-xl px-2.5 text-xs font-medium whitespace-nowrap shrink-0 transition ${
+                  className={`flex min-h-[44px] items-center gap-1.5 rounded-xl px-3 text-xs font-medium whitespace-nowrap shrink-0 transition ${
                     active ? 'slate-btn-or' : 'slate-btn'
                   }`}
                 >
@@ -752,7 +734,7 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
             <button
               type="button"
               onClick={() => setDashedLine((v) => !v)}
-              className={`min-h-[40px] rounded-xl px-2.5 text-xs font-medium whitespace-nowrap shrink-0 transition ${
+              className={`min-h-[44px] rounded-xl px-3 text-xs font-medium whitespace-nowrap shrink-0 transition ${
                 dashedLine ? 'slate-btn-inv' : 'slate-btn'
               }`}
               title="Toggle dashed construction lines"
@@ -762,7 +744,7 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
             <button
               type="button"
               onClick={() => setSnapToGrid((v) => !v)}
-              className={`flex min-h-[40px] items-center gap-1 rounded-xl px-2.5 text-xs font-medium whitespace-nowrap shrink-0 transition ${
+              className={`flex min-h-[44px] items-center gap-1 rounded-xl px-3 text-xs font-medium whitespace-nowrap shrink-0 transition ${
                 snapToGrid ? 'slate-btn-inv' : 'slate-btn'
               }`}
               title="Snap endpoints to grid & 15° angles"
@@ -773,7 +755,7 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
             <button
               type="button"
               onClick={() => setShowRuler((v) => !v)}
-              className={`flex min-h-[40px] items-center gap-1 rounded-xl px-2.5 text-xs font-medium whitespace-nowrap shrink-0 transition ${
+              className={`flex min-h-[44px] items-center gap-1 rounded-xl px-3 text-xs font-medium whitespace-nowrap shrink-0 transition ${
                 showRuler ? 'slate-btn-or' : 'slate-btn'
               }`}
               title="Show movable straight-edge ruler on canvas"
@@ -784,7 +766,7 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
             <button
               type="button"
               onClick={() => setShowProtractor((v) => !v)}
-              className={`flex min-h-[40px] items-center gap-1 rounded-xl px-2.5 text-xs font-medium whitespace-nowrap shrink-0 transition ${
+              className={`flex min-h-[44px] items-center gap-1 rounded-xl px-3 text-xs font-medium whitespace-nowrap shrink-0 transition ${
                 showProtractor ? 'slate-btn-or' : 'slate-btn'
               }`}
               title="Show 180° protractor & angle stamper"
@@ -796,8 +778,8 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
         </div>
       )}
 
-      {/* Optional Scientific Calculator, Geometry Solvers & Formula Sheet */}
-      {showMathsPanel && (
+      {/* Optional Scientific Calculator, Geometry Solvers & Formula Sheet (Science & Maths Only) */}
+      {isScience && showMathsPanel && (
         <MathsAssistantPanel
           onStampText={handleStampToCanvas}
           onClose={() => setShowMathsPanel(false)}
@@ -805,7 +787,7 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
       )}
 
       {/* Main Content: Optional Side-by-Side Dual View */}
-      <div className={dualView ? 'grid grid-cols-2 items-start gap-3' : 'space-y-3'}>
+      <div className={dualView ? 'grid grid-cols-1 items-start gap-3 sm:grid-cols-2' : 'space-y-3'}>
         {dualView && (
           <InlineTextbookPane
             subject={subject}
@@ -840,43 +822,48 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
             <div className="slate-subcard space-y-2 border-[var(--or)]/40 bg-[var(--or-soft)] px-3.5 py-2.5 text-xs text-[var(--ink)]">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span>
-                  <strong>Typing mode:</strong> Tap anywhere on the page below to type, or tap a symbol to insert.
+                  <strong>Typing mode:</strong>{' '}
+                  {isScience
+                    ? 'Tap anywhere on the page below to type, or tap a symbol to insert.'
+                    : 'Tap anywhere on the page below to type directly with your keyboard.'}
                 </span>
                 <button
                   type="button"
                   onClick={() => setShowNotes(true)}
                   className="slate-btn-inv min-h-[34px] rounded-lg px-3 text-xs font-medium whitespace-nowrap shrink-0"
                 >
-                  Open Keyboard Pad
+                  Open Typed Notes
                 </button>
               </div>
-              <div className="flex flex-wrap gap-1">
-                {MATH_SYMBOL_GROUPS.map((sym) => (
-                  <button
-                    key={sym.label}
-                    type="button"
-                    onMouseDown={(ev) => ev.preventDefault()}
-                    onClick={() => handleInsertSymbol(sym.label)}
-                    className="slate-btn min-h-[34px] min-w-[34px] rounded-lg px-2 text-xs font-medium"
-                  >
-                    {sym.display}
-                  </button>
-                ))}
-              </div>
+              {isScience && (
+                <div className="flex flex-wrap gap-1">
+                  {MATH_SYMBOL_GROUPS.map((sym) => (
+                    <button
+                      key={sym.label}
+                      type="button"
+                      onMouseDown={(ev) => ev.preventDefault()}
+                      onClick={() => handleInsertSymbol(sym.label)}
+                      className="slate-btn min-h-[34px] min-w-[34px] rounded-lg px-2 text-xs font-medium"
+                    >
+                      {sym.display}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
           {showNotes && (
-            <div className="slate-card grid gap-4 p-4 md:grid-cols-2">
-              <div>
-                <div className="mb-2 flex items-center justify-between gap-2">
-                  <label htmlFor="typed-note-area" className="text-sm font-medium text-[var(--ink)]">
-                    Typed Notes
-                  </label>
-                  <span className="text-xs text-[var(--mute)] tabular-nums">
-                    {activePage.textNote.length} chars · Auto-saved
-                  </span>
-                </div>
+            <div className="slate-card p-4">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <label htmlFor="typed-note-area" className="text-sm font-medium text-[var(--ink)]">
+                  Typed Notes
+                </label>
+                <span className="text-xs text-[var(--mute)] tabular-nums">
+                  {activePage.textNote.length} chars · Auto-saved
+                </span>
+              </div>
+              {isScience && (
                 <div className="mb-2 flex flex-wrap gap-1">
                   {MATH_SYMBOL_GROUPS.map((sym) => (
                     <button
@@ -889,53 +876,15 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
                     </button>
                   ))}
                 </div>
-                <textarea
-                  id="typed-note-area"
-                  rows={4}
-                  value={activePage.textNote}
-                  onChange={(e) => updatePage({ textNote: e.target.value })}
-                  placeholder={`Type key formulas, definitions, or summaries for ${subject.name}...`}
-                  className="slate-input w-full p-3 text-base"
-                />
-              </div>
-
-              <div>
-                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                  <label htmlFor="ocr-note-area" className="text-sm font-medium text-[var(--ink)]">
-                    Recognized Handwriting (OCR)
-                  </label>
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-xs text-[var(--mute)]">
-                      {ocrBusy ? 'Scanning ink...' : 'Search & Novi AI indexed'}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={handleRunOcrNow}
-                      disabled={ocrBusy}
-                      className="slate-btn min-h-[34px] rounded-lg px-2.5 text-xs font-medium disabled:opacity-50"
-                    >
-                      Re-scan Ink
-                    </button>
-                    {activePage.ocrText?.trim() && (
-                      <button
-                        type="button"
-                        onClick={handleCopyOcrToNotes}
-                        className="slate-btn-or min-h-[34px] rounded-lg px-2.5 text-xs font-medium"
-                      >
-                        Copy to Notes
-                      </button>
-                    )}
-                  </div>
-                </div>
-                <textarea
-                  id="ocr-note-area"
-                  rows={4}
-                  value={activePage.ocrText ?? ''}
-                  onChange={(e) => updatePage({ ocrText: e.target.value })}
-                  placeholder="Write neatly on the page below—handwritten words are automatically recognized on-device and searchable across Slate."
-                  className="slate-input w-full p-3 text-base"
-                />
-              </div>
+              )}
+              <textarea
+                id="typed-note-area"
+                rows={4}
+                value={activePage.textNote}
+                onChange={(e) => updatePage({ textNote: e.target.value })}
+                placeholder={`Type key notes or summaries for ${subject.name}...`}
+                className="slate-input w-full p-3 text-base"
+              />
             </div>
           )}
 
@@ -954,7 +903,11 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
             hideToolbar
             canvasElementRef={notebookCanvasRef}
             strokes={activePage.strokes}
-            paper={activePage.paper}
+            paper={
+              !isScience && (activePage.paper === 'axes' || activePage.paper === 'isometric')
+                ? 'ruled'
+                : activePage.paper
+            }
             fingerDraw={!!settings.fingerDraw}
             externalTool={notebookTool}
             externalColor={currentColor}
@@ -965,11 +918,11 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
             onChangeTextBoxes={(textBoxes) => updatePage({ textBoxes })}
             activeTextId={activeTextBoxId}
             onActiveTextIdChange={setActiveTextBoxId}
-            geometryTool={tool === 'pen' ? geometryTool : null}
-            dashedLine={dashedLine}
-            snapToGrid={snapToGrid}
-            showRuler={showRuler}
-            showProtractor={showProtractor}
+            geometryTool={isScience && tool === 'pen' ? geometryTool : null}
+            dashedLine={isScience ? dashedLine : false}
+            snapToGrid={isScience ? snapToGrid : false}
+            showRuler={isScience ? showRuler : false}
+            showProtractor={isScience ? showProtractor : false}
             onChangeZoom={setNotesZoom}
             onInteract={() => setActiveTarget('notebook')}
             onToggleFingerDraw={onToggleFingerDraw}
@@ -1031,6 +984,46 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
           </div>
         </div>
       </div>
+
+      <UsbImportModal
+        open={usbOpen}
+        mode="notebook"
+        subjects={settings.subjects}
+        targetSubject={subject}
+        activeNotebookPage={activePage}
+        onClose={() => setUsbOpen(false)}
+        onImportedNotebookPage={(page) => {
+          setPages((prev) => [...prev, page]);
+          setActiveId(page.id);
+          setRedoStack([]);
+          onDataChange();
+        }}
+        onImportedBook={() => {
+          setDualView(true);
+          onDataChange();
+        }}
+        onToast={onToast}
+      />
+
+      <BluetoothImportModal
+        open={btOpen}
+        mode="notebook"
+        subjects={settings.subjects}
+        targetSubject={subject}
+        activeNotebookPage={activePage}
+        onClose={() => setBtOpen(false)}
+        onImportedNotebookPage={(page) => {
+          setPages((prev) => [...prev, page]);
+          setActiveId(page.id);
+          setRedoStack([]);
+          onDataChange();
+        }}
+        onImportedBook={() => {
+          setDualView(true);
+          onDataChange();
+        }}
+        onToast={onToast}
+      />
     </div>
   );
 };

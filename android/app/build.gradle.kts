@@ -40,4 +40,6 @@ dependencies {
     implementation("androidx.appcompat:appcompat:1.6.1")
     implementation("androidx.activity:activity-ktx:1.8.2")
     implementation("androidx.webkit:webkit:1.9.0")
+    implementation("androidx.biometric:biometric:1.1.0")
+    implementation("com.google.mlkit:digital-ink-recognition:19.0.0")
 }

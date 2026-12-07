@@ -16,6 +16,7 @@ import { FlashcardWritePad } from '../components/FlashcardWritePad';
 
 interface StudyToolsScreenProps {
   settings: AppSettings;
+  initialTab?: 'timer' | 'cards';
   onToggleFingerDraw?: () => void;
   onToast: (msg: string) => void;
   onDataChange: () => void;
@@ -30,11 +31,16 @@ const PRESETS = [
 
 export const StudyToolsScreen: React.FC<StudyToolsScreenProps> = ({
   settings,
+  initialTab,
   onToggleFingerDraw,
   onToast,
   onDataChange,
 }) => {
-  const [tab, setTab] = useState<'timer' | 'cards'>('timer');
+  const [tab, setTab] = useState<'timer' | 'cards'>(initialTab || 'timer');
+
+  useEffect(() => {
+    if (initialTab) setTab(initialTab);
+  }, [initialTab]);
 
   // Timer state
   const [durationMins, setDurationMins] = useState(25);

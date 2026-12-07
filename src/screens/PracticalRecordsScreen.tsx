@@ -12,6 +12,8 @@ import {
   Sparkles,
   Trash2,
   X,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import type {
   AppSettings,
@@ -24,12 +26,15 @@ import type {
 import { dbAll, dbDel, dbGet, dbPut, fmtBytes, uid } from '../db/studyDb';
 import { hasPdfMagicBytes, loadPdfDocument, readFileAsBytes, toPdfBytes, type PDFDocumentProxy } from '../pdf/pdfjs';
 import { StylusCanvas } from '../components/StylusCanvas';
-import { AnnotatablePdfCanvas } from '../components/AnnotatablePdfCanvas';
+import { AnnotatablePdfCanvas, type PdfFitMode } from '../components/AnnotatablePdfCanvas';
 import { downloadFileOffline } from '../utils/nativeBridge';
+import { CBSE_46_LABS } from '../utils/cbse46Catalog';
+import { getLabGuidancePack } from '../utils/chemLabAssistantData';
 
 interface PracticalRecordsScreenProps {
   settings: AppSettings;
   onToggleFingerDraw: () => void;
+  onOpenChemLab?: (labId?: string, practicalId?: string) => void;
   onToast: (msg: string) => void;
 }
 
@@ -170,6 +175,7 @@ const PRACTICAL_TEMPLATES: PracticalTemplate[] = [
 export const PracticalRecordsScreen: React.FC<PracticalRecordsScreenProps> = ({
   settings,
   onToggleFingerDraw,
+  onOpenChemLab,
   onToast,
 }) => {
   const subjects = settings.subjects || [];
@@ -187,6 +193,8 @@ export const PracticalRecordsScreen: React.FC<PracticalRecordsScreenProps> = ({
   const [sketchPaper, setSketchPaper] = useState<PaperStyle>('grid');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [showChemLinkPicker, setShowChemLinkPicker] = useState(false);
+  const [chemLinkQuery, setChemLinkQuery] = useState('');
 
   // Attachment preview state
   const [previewAttachment, setPreviewAttachment] = useState<{
@@ -196,6 +204,9 @@ export const PracticalRecordsScreen: React.FC<PracticalRecordsScreenProps> = ({
     textContent?: string;
     imageUrl?: string;
   } | null>(null);
+  const [previewScale, setPreviewScale] = useState(1.0);
+  const [previewFitMode, setPreviewFitMode] = useState<PdfFitMode>('fit-width');
+  const [previewEffectiveScale, setPreviewEffectiveScale] = useState(1.0);
 
   useEffect(() => {
     dbAll<PracticalRecord>('practicals').then((all) => {
@@ -235,6 +246,25 @@ export const PracticalRecordsScreen: React.FC<PracticalRecordsScreenProps> = ({
   }, [records]);
 
   const activeSubject = subjects.find((s) => s.id === selectedSubjectId);
+
+  const linkedChemLab = useMemo(
+    () =>
+      current?.linkedChemLabId
+        ? CBSE_46_LABS.find((l) => l.id === current.linkedChemLabId) || null
+        : null,
+    [current?.linkedChemLabId]
+  );
+
+  const filteredChemLabs = useMemo(() => {
+    const q = chemLinkQuery.trim().toLowerCase();
+    if (!q) return CBSE_46_LABS;
+    return CBSE_46_LABS.filter(
+      (l) =>
+        l.title.toLowerCase().includes(q) ||
+        l.category.toLowerCase().includes(q) ||
+        String(l.num).includes(q)
+    );
+  }, [chemLinkQuery]);
 
   const persistRecord = async (updated: PracticalRecord) => {
     const stamped: PracticalRecord = { ...updated, updatedAt: Date.now() };
@@ -356,6 +386,7 @@ export const PracticalRecordsScreen: React.FC<PracticalRecordsScreenProps> = ({
           return;
         }
         const doc = await loadPdfDocument(pdfBytes);
+        setPreviewFitMode('fit-width');
         setPreviewAttachment({ att, pdfDoc: doc, pdfPage: 1 });
       } catch (err) {
         onToast(err instanceof Error ? err.message : 'Could not render PDF');
@@ -478,6 +509,16 @@ export const PracticalRecordsScreen: React.FC<PracticalRecordsScreenProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {onOpenChemLab && (
+            <button
+              type="button"
+              onClick={() => onOpenChemLab(current?.linkedChemLabId, current?.id)}
+              className="slate-btn flex min-h-[38px] items-center gap-1.5 rounded-xl px-3 text-xs font-semibold whitespace-nowrap"
+            >
+              <FlaskConical className="h-3.5 w-3.5 text-[var(--or)]" />
+              Virtual Chemistry Lab
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setShowTemplates((v) => !v)}
@@ -673,6 +714,145 @@ export const PracticalRecordsScreen: React.FC<PracticalRecordsScreenProps> = ({
                     </button>
                   )}
                 </div>
+              </div>
+
+              {/* Optional Virtual Chemistry Lab Link Bar */}
+              <div className="flex flex-col gap-2.5 border-b border-[var(--line)] pb-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0 flex-1 text-xs">
+                    {linkedChemLab ? (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-semibold text-[var(--or)]">
+                          Linked Virtual Lab #{String(linkedChemLab.num).padStart(2, '0')}:
+                        </span>
+                        <span className="font-semibold text-[var(--ink)]">
+                          {linkedChemLab.title}
+                        </span>
+                        <span aria-hidden="true" className="text-[var(--mute)]">·</span>
+                        <span className="font-mono text-[11px] text-[var(--mute)]">
+                          {linkedChemLab.equation}
+                        </span>
+                      </div>
+                    ) : (
+                      <span className="text-[var(--mute)]">
+                        Want interactive guidance &amp; readings? Link this practical record to any of the 46 Virtual Chemistry Labs.
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {linkedChemLab && onOpenChemLab && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenChemLab(linkedChemLab.id, current.id)}
+                        className="slate-btn-or flex min-h-[34px] items-center gap-1.5 rounded-xl px-3 text-xs font-semibold whitespace-nowrap"
+                      >
+                        <FlaskConical className="h-3.5 w-3.5" />
+                        Run in Virtual Lab
+                      </button>
+                    )}
+                    {linkedChemLab && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const pack = getLabGuidancePack({
+                            activeModule: linkedChemLab.engineKind,
+                            activeLab: linkedChemLab,
+                            activePresetKey: linkedChemLab.presetKey,
+                            checkedPrereqIds: [],
+                          });
+                          const apparatusText = pack.prerequisites
+                            .filter((p) => p.category !== 'Setup & Safety')
+                            .map((p) => `${p.label} (${p.detail})`)
+                            .join('\n');
+                          const procText = pack.procedureTable
+                            .map((r) => `${r.stepNo}. [${r.stage}] ${r.instruction}`)
+                            .join('\n');
+                          persistRecord({
+                            ...current,
+                            aim: current.aim || linkedChemLab.aim,
+                            apparatus: current.apparatus || apparatusText,
+                            theory: current.theory || linkedChemLab.equation,
+                            procedure: current.procedure || procText,
+                            precautions:
+                              current.precautions ||
+                              pack.precautions.map((p, i) => `${i + 1}. ${p}`).join('\n'),
+                          });
+                          onToast('Filled missing Aim, Apparatus & Procedure from Virtual Lab');
+                        }}
+                        className="slate-btn min-h-[34px] rounded-xl px-3 text-xs font-medium whitespace-nowrap"
+                      >
+                        Sync Procedure &amp; Prereqs
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setShowChemLinkPicker((v) => !v)}
+                      className="slate-btn min-h-[34px] rounded-xl px-3 text-xs font-semibold whitespace-nowrap"
+                    >
+                      {linkedChemLab ? 'Change Lab Link' : 'Link Virtual Chem Lab'}
+                    </button>
+                    {linkedChemLab && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          persistRecord({ ...current, linkedChemLabId: undefined });
+                          onToast('Unlinked Virtual Chemistry Lab');
+                        }}
+                        className="slate-btn min-h-[34px] rounded-xl px-2.5 text-xs text-[var(--danger)] whitespace-nowrap"
+                      >
+                        Unlink
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {showChemLinkPicker && (
+                  <div className="space-y-2 rounded-2xl border border-[var(--line)] bg-[var(--card2)] p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <input
+                        type="text"
+                        value={chemLinkQuery}
+                        onChange={(e) => setChemLinkQuery(e.target.value)}
+                        placeholder="Search 46 CBSE Chemistry labs to link..."
+                        className="slate-input min-h-[36px] min-w-[220px] flex-1 px-3 text-xs"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowChemLinkPicker(false)}
+                        className="slate-btn min-h-[36px] rounded-xl px-3 text-xs"
+                      >
+                        Close
+                      </button>
+                    </div>
+                    <div className="grid max-h-[210px] gap-1.5 overflow-y-auto sm:grid-cols-2">
+                      {filteredChemLabs.map((lab) => {
+                        const isLinked = current.linkedChemLabId === lab.id;
+                        return (
+                          <button
+                            key={lab.id}
+                            type="button"
+                            onClick={() => {
+                              persistRecord({ ...current, linkedChemLabId: lab.id });
+                              setShowChemLinkPicker(false);
+                              onToast(`Linked to Lab #${String(lab.num).padStart(2, '0')}: ${lab.title}`);
+                            }}
+                            className={`flex flex-col items-start rounded-xl border p-2.5 text-left text-xs transition ${
+                              isLinked
+                                ? 'border-[var(--or)] bg-[var(--inv)] text-[var(--invt)]'
+                                : 'border-[var(--line)] bg-[var(--card)] hover:border-[var(--or)]'
+                            }`}
+                          >
+                            <span className="font-mono text-[10px] font-bold text-[var(--or)]">
+                              #{String(lab.num).padStart(2, '0')} · {lab.classLevel}
+                            </span>
+                            <span className="font-semibold">{lab.title}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Lab Sections Grid */}
@@ -1051,8 +1231,8 @@ export const PracticalRecordsScreen: React.FC<PracticalRecordsScreenProps> = ({
 
             <div className="flex-1 overflow-auto">
               {previewAttachment.pdfDoc && (
-                <div className="flex flex-col items-center gap-3">
-                  <div className="flex items-center gap-2">
+                <div className="flex w-full flex-col gap-3">
+                  <div className="flex flex-wrap items-center justify-center gap-1.5">
                     <button
                       type="button"
                       disabled={(previewAttachment.pdfPage || 1) <= 1}
@@ -1065,7 +1245,7 @@ export const PracticalRecordsScreen: React.FC<PracticalRecordsScreenProps> = ({
                     >
                       <ChevronLeft className="h-4 w-4" /> Prev
                     </button>
-                    <span className="text-xs font-medium tabular-nums text-[var(--mute)]">
+                    <span className="px-1.5 text-xs font-medium tabular-nums text-[var(--mute)]">
                       Page {previewAttachment.pdfPage} of {previewAttachment.pdfDoc.numPages}
                     </span>
                     <button
@@ -1087,15 +1267,76 @@ export const PracticalRecordsScreen: React.FC<PracticalRecordsScreenProps> = ({
                     >
                       Next <ChevronRight className="h-4 w-4" />
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = Math.max(
+                          0.35,
+                          +((previewEffectiveScale || previewScale) - 0.15).toFixed(2)
+                        );
+                        setPreviewFitMode('custom');
+                        setPreviewScale(next);
+                      }}
+                      aria-label="Zoom out PDF"
+                      className="slate-btn flex min-h-[36px] min-w-[36px] items-center justify-center rounded-xl"
+                    >
+                      <ZoomOut className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewFitMode('fit-width')}
+                      className="min-h-[36px] px-1.5 text-xs font-medium tabular-nums text-[var(--ink)]"
+                      title="Reset to Fit Width"
+                    >
+                      {Math.round((previewEffectiveScale || previewScale) * 100)}%
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = Math.min(
+                          3.0,
+                          +((previewEffectiveScale || previewScale) + 0.15).toFixed(2)
+                        );
+                        setPreviewFitMode('custom');
+                        setPreviewScale(next);
+                      }}
+                      aria-label="Zoom in PDF"
+                      className="slate-btn flex min-h-[36px] min-w-[36px] items-center justify-center rounded-xl"
+                    >
+                      <ZoomIn className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewFitMode('fit-width')}
+                      className={`min-h-[36px] rounded-xl px-2.5 text-xs font-medium whitespace-nowrap ${
+                        previewFitMode === 'fit-width' ? 'slate-btn-inv' : 'slate-btn'
+                      }`}
+                    >
+                      Fit Width
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewFitMode('fit-page')}
+                      className={`min-h-[36px] rounded-xl px-2.5 text-xs font-medium whitespace-nowrap ${
+                        previewFitMode === 'fit-page' ? 'slate-btn-inv' : 'slate-btn'
+                      }`}
+                    >
+                      Fit Page
+                    </button>
                   </div>
                   <AnnotatablePdfCanvas
                     pdfDoc={previewAttachment.pdfDoc}
                     pageNum={previewAttachment.pdfPage || 1}
-                    scale={1.25}
+                    scale={previewScale}
+                    fitMode={previewFitMode}
                     strokes={[]}
                     fingerDraw={false}
                     hideToolbar
+                    viewportClassName="h-[68vh] min-h-[360px]"
                     externalTool="read"
+                    onChangeScale={setPreviewScale}
+                    onChangeFitMode={setPreviewFitMode}
+                    onEffectiveScaleChange={setPreviewEffectiveScale}
                     onChangeStrokes={() => {}}
                     onToast={onToast}
                   />
