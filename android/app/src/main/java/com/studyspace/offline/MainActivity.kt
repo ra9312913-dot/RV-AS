@@ -1078,9 +1078,8 @@ class MainActivity : AppCompatActivity() {
                 var failCount = 0
                 val settled = java.util.concurrent.atomic.AtomicBoolean(false)
                 val executor = ContextCompat.getMainExecutor(this@MainActivity)
-                lateinit var prompt: BiometricPrompt
 
-                prompt = BiometricPrompt(
+                val prompt = BiometricPrompt(
                     this@MainActivity,
                     executor,
                     object : BiometricPrompt.AuthenticationCallback() {
@@ -1096,11 +1095,11 @@ class MainActivity : AppCompatActivity() {
                         override fun onAuthenticationFailed() {
                             failCount += 1
                             if (failCount >= 2 && settled.compareAndSet(false, true)) {
-                                activeBiometricPrompt = null
                                 try {
-                                    prompt.cancelAuthentication()
+                                    activeBiometricPrompt?.cancelAuthentication()
                                 } catch (_: Exception) {
                                 }
+                                activeBiometricPrompt = null
                                 dispatchBiometricResult(
                                     callbackId,
                                     JSONObject()
@@ -1171,8 +1170,8 @@ class MainActivity : AppCompatActivity() {
                         Intent(Settings.ACTION_BIOMETRIC_ENROLL).apply {
                             putExtra(
                                 Settings.EXTRA_BIOMETRIC_AUTHENTICATORS_ALLOWED,
-                                android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_STRONG or
-                                    android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_WEAK
+                                BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                                    BiometricManager.Authenticators.BIOMETRIC_WEAK
                             )
                         }
                     }
