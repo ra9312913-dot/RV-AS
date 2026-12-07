@@ -179,11 +179,12 @@ class MainActivity : AppCompatActivity() {
 
             val data = result.data
             val clipData = data?.clipData
+            val singleUri = data?.data
             val rawUris = when {
                 clipData != null && clipData.itemCount > 0 -> {
                     Array(clipData.itemCount) { i -> clipData.getItemAt(i).uri }
                 }
-                data?.data != null -> arrayOf(data.data!!)
+                singleUri != null -> arrayOf(singleUri)
                 else -> null
             }
 
@@ -336,7 +337,14 @@ class MainActivity : AppCompatActivity() {
         if (intent == null) return
         val action = intent.action ?: return
         val uri: Uri? = when (action) {
-            Intent.ACTION_SEND -> @Suppress("DEPRECATION") intent.getParcelableExtra(Intent.EXTRA_STREAM)
+            Intent.ACTION_SEND -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+                }
+            }
             Intent.ACTION_VIEW -> intent.data
             else -> null
         }
@@ -677,7 +685,8 @@ class MainActivity : AppCompatActivity() {
             val adapter = getBluetoothAdapter() ?: return arr.toString()
             if (!hasBluetoothConnectPerm()) return arr.toString()
             try {
-                for (dev in adapter.bondedDevices) {
+                val bonded = adapter.bondedDevices ?: emptySet()
+                for (dev in bonded) {
                     val major = dev.bluetoothClass?.majorDeviceClass ?: 0
                     val kind = when (major) {
                         BluetoothClass.Device.Major.PHONE -> "Phone"
@@ -1300,9 +1309,10 @@ class MainActivity : AppCompatActivity() {
                 fileChooserCallback?.onReceiveValue(null)
                 fileChooserCallback = filePathCallback
 
-                val prefersImage = fileChooserParams?.acceptTypes?.any {
-                    it.startsWith("image/")
-                } == true && fileChooserParams.acceptTypes.none { it == "*/*" || it.contains("pdf") }
+                val acceptTypes = fileChooserParams?.acceptTypes
+                val prefersImage = acceptTypes != null &&
+                    acceptTypes.any { it.startsWith("image/") } &&
+                    acceptTypes.none { it == "*/*" || it.contains("pdf") }
 
                 val mimeFilter = if (prefersImage) "image/*" else "*/*"
 
@@ -1346,12 +1356,11 @@ class MainActivity : AppCompatActivity() {
         // Copy Vite 'dist/' output directly into android/app/src/main/assets/
         webView.loadUrl("https://appassets.androidplatform.net/index.html")
         stageIncomingIntentUri(intent)
-    }
 
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-        stageIncomingIntentUri(intent)
+        addOnNewIntentListener { newIntent ->
+            setIntent(newIntent)
+            stageIncomingIntentUri(newIntent)
+        }
     }
 
     override fun onResume() {

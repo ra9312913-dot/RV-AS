@@ -44,11 +44,11 @@ jobs:
 
       - name: Build Debug APK
         working-directory: android
-        run: gradle assembleDebug --no-daemon --stacktrace
+        run: gradle assembleDebug --no-daemon --console=plain --stacktrace
 
       - name: Build Companion Fingerprint Registration APK
         working-directory: fingerprint-enroller
-        run: gradle assembleDebug --no-daemon --stacktrace
+        run: gradle assembleDebug --no-daemon --console=plain --stacktrace
 
       - name: Prepare Direct APKs
         run: |
