@@ -4,6 +4,11 @@ import type { InkTool, Stroke, StrokePoint } from '../types';
 import { uid } from '../db/studyDb';
 import { renderStroke } from '../utils/canvasRender';
 import { recognizeStrokesOffline } from '../ocr/handwritingOcr';
+import {
+  createStylusGuardState,
+  isHardwareStylusEvent,
+  resolveCanvasPointerAction,
+} from '../utils/stylusInput';
 
 interface FlashcardWritePadProps {
   label: string;
@@ -62,6 +67,7 @@ export const FlashcardWritePad: React.FC<FlashcardWritePadProps> = ({
 
   const activeStrokeRef = useRef<Stroke | null>(null);
   const activePointerIdRef = useRef<number | null>(null);
+  const stylusGuardRef = useRef(createStylusGuardState());
 
   const [tool, setTool] = useState<InkTool>('pen');
   const [ocrBusy, setOcrBusy] = useState(false);
@@ -169,13 +175,20 @@ export const FlashcardWritePad: React.FC<FlashcardWritePadProps> = ({
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (e.pointerType === 'touch' && !fingerDraw) {
-      if (!palmHinted) {
+    const action = resolveCanvasPointerAction(e.nativeEvent, fingerDraw, stylusGuardRef.current);
+    if (action !== 'draw') {
+      if (action === 'pan' && !palmHinted) {
         setPalmHinted(true);
         onToast?.('Stylus-only mode: tap "Finger: On" above to write with your finger');
       }
       return;
     }
+
+    const isPen = isHardwareStylusEvent(e.nativeEvent);
+    stylusGuardRef.current.activePointerId = e.pointerId;
+    stylusGuardRef.current.activePointerKind = isPen
+      ? 'pen'
+      : (e.pointerType as 'touch' | 'mouse') || 'mouse';
 
     e.preventDefault();
     const canvas = canvasRef.current;
@@ -187,7 +200,7 @@ export const FlashcardWritePad: React.FC<FlashcardWritePadProps> = ({
       }
     }
 
-    const isBarrelEraser = e.pointerType === 'pen' && ((e.buttons & 32) === 32 || e.button === 5);
+    const isBarrelEraser = isPen && ((e.buttons & 32) === 32 || e.button === 5);
     const effectiveTool: InkTool = isBarrelEraser ? 'eraser' : tool;
 
     const stroke: Stroke = {
@@ -204,6 +217,9 @@ export const FlashcardWritePad: React.FC<FlashcardWritePadProps> = ({
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (activePointerIdRef.current !== e.pointerId || !activeStrokeRef.current) return;
+    if (isHardwareStylusEvent(e.nativeEvent)) {
+      stylusGuardRef.current.lastPenAt = Date.now();
+    }
     e.preventDefault();
 
     const nativeEvent = e.nativeEvent as PointerEvent;
@@ -224,7 +240,13 @@ export const FlashcardWritePad: React.FC<FlashcardWritePadProps> = ({
   };
 
   const finishStroke = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (activePointerIdRef.current !== e.pointerId || !activeStrokeRef.current) return;
+    if (activePointerIdRef.current !== e.pointerId) return;
+    if (stylusGuardRef.current.activePointerKind === 'pen') {
+      stylusGuardRef.current.lastPenAt = Date.now();
+    }
+    stylusGuardRef.current.activePointerId = null;
+    stylusGuardRef.current.activePointerKind = null;
+    if (!activeStrokeRef.current) return;
     const finished = activeStrokeRef.current;
     activeStrokeRef.current = null;
     activePointerIdRef.current = null;
@@ -303,7 +325,7 @@ export const FlashcardWritePad: React.FC<FlashcardWritePadProps> = ({
           className="stylus-canvas block w-full cursor-crosshair bg-[#fffefb]"
           style={{
             aspectRatio: `${CARD_W} / ${CARD_H}`,
-            touchAction: !fingerDraw ? 'pan-x pan-y' : 'none',
+            touchAction: 'none',
           }}
         />
       </div>

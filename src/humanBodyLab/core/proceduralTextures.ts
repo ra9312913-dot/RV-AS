@@ -15,11 +15,11 @@ export interface AnatomyTextureSet {
   liverAlbedo: THREE.CanvasTexture;
   intestineAlbedo: THREE.CanvasTexture;
   intestineBump: THREE.CanvasTexture;
-  stageRingAlbedo: THREE.CanvasTexture;
+  stageRingLightAlbedo: THREE.CanvasTexture;
+  stageRingDarkAlbedo: THREE.CanvasTexture;
   dispose: () => void;
 }
 
-// Deterministic pseudo-random helper so textures never flicker across builds
 function hash2(x: number, y: number): number {
   const n = Math.sin(x * 127.1 + y * 311.7) * 43758.5453123;
   return n - Math.floor(n);
@@ -48,6 +48,50 @@ function finalizeTexture(
   tex.anisotropy = Math.max(1, Math.min(8, maxAnisotropy));
   tex.needsUpdate = true;
   return tex;
+}
+
+function createStageRingCanvas(dark: boolean): HTMLCanvasElement {
+  const [stC, st] = makeCanvas(256, 256);
+  st.clearRect(0, 0, 256, 256);
+  const rad = st.createRadialGradient(128, 128, 12, 128, 128, 124);
+  if (dark) {
+    rad.addColorStop(0, 'rgba(56, 189, 248, 0.16)');
+    rad.addColorStop(0.55, 'rgba(148, 163, 184, 0.06)');
+    rad.addColorStop(1, 'rgba(15, 23, 42, 0)');
+  } else {
+    rad.addColorStop(0, 'rgba(12, 12, 12, 0.15)');
+    rad.addColorStop(0.55, 'rgba(12, 12, 12, 0.05)');
+    rad.addColorStop(1, 'rgba(12, 12, 12, 0)');
+  }
+  st.fillStyle = rad;
+  st.fillRect(0, 0, 256, 256);
+
+  st.strokeStyle = dark ? 'rgba(148, 163, 184, 0.24)' : 'rgba(12, 12, 12, 0.18)';
+  st.lineWidth = 1.5;
+  st.beginPath();
+  st.arc(128, 128, 92, 0, Math.PI * 2);
+  st.stroke();
+
+  st.strokeStyle = dark ? 'rgba(255, 107, 26, 0.45)' : 'rgba(255, 107, 26, 0.38)';
+  st.lineWidth = 1.5;
+  st.beginPath();
+  st.arc(128, 128, 114, 0, Math.PI * 2);
+  st.stroke();
+
+  for (let d = 0; d < 12; d++) {
+    const a = (d / 12) * Math.PI * 2;
+    st.strokeStyle =
+      d % 3 === 0
+        ? 'rgba(255, 107, 26, 0.52)'
+        : dark
+        ? 'rgba(148, 163, 184, 0.22)'
+        : 'rgba(12, 12, 12, 0.18)';
+    st.beginPath();
+    st.moveTo(128 + Math.cos(a) * 108, 128 + Math.sin(a) * 108);
+    st.lineTo(128 + Math.cos(a) * 118, 128 + Math.sin(a) * 118);
+    st.stroke();
+  }
+  return stC;
 }
 
 export function createAnatomyTextureSet(maxAnisotropy = 4): AnatomyTextureSet {
@@ -87,7 +131,6 @@ export function createAnatomyTextureSet(maxAnisotropy = 4): AnatomyTextureSet {
     drawFold(bCol, '#f0d5a4', 1.6);
     drawFold(bBmp, '#262626', 5.2);
   }
-  // Subtle pial capillaries
   bCol.strokeStyle = 'rgba(180, 46, 52, 0.25)';
   bCol.lineWidth = 1;
   for (let v = 0; v < 14; v++) {
@@ -105,7 +148,7 @@ export function createAnatomyTextureSet(maxAnisotropy = 4): AnatomyTextureSet {
   const brainAlbedo = reg(finalizeTexture(bColC, true, maxAnisotropy, 2, 2));
   const brainBump = reg(finalizeTexture(bBmpC, false, maxAnisotropy, 2, 2));
 
-  // 2. Cerebellum Folia (dense horizontal lamellar pleats)
+  // 2. Cerebellum Folia
   const [cerC, cer] = makeCanvas(128, 128);
   cer.fillStyle = '#cf9a42';
   cer.fillRect(0, 0, 128, 128);
@@ -130,7 +173,6 @@ export function createAnatomyTextureSet(maxAnisotropy = 4): AnatomyTextureSet {
     mBmp.fillStyle = i % 2 === 0 ? '#b8b8b8' : '#4a4a4a';
     mBmp.fillRect(x, 0, 2, 256);
   }
-  // Fine fascia sheath streaks
   mCol.fillStyle = 'rgba(245, 224, 218, 0.2)';
   for (let s = 0; s < 18; s++) {
     const x = hash2(s, 31) * 256;
@@ -139,7 +181,7 @@ export function createAnatomyTextureSet(maxAnisotropy = 4): AnatomyTextureSet {
   const muscleAlbedo = reg(finalizeTexture(mColC, true, maxAnisotropy, 2, 1));
   const muscleBump = reg(finalizeTexture(mBmpC, false, maxAnisotropy, 2, 1));
 
-  // 4. Cortical Bone Grain (Haversian striations & subtle trabecular tint)
+  // 4. Cortical Bone Grain
   const [boColC, boCol] = makeCanvas(256, 256);
   const [boBmpC, boBmp] = makeCanvas(256, 256);
   boCol.fillStyle = '#ddd6c6';
@@ -158,7 +200,7 @@ export function createAnatomyTextureSet(maxAnisotropy = 4): AnatomyTextureSet {
   const boneAlbedo = reg(finalizeTexture(boColC, true, maxAnisotropy, 2, 2));
   const boneBump = reg(finalizeTexture(boBmpC, false, maxAnisotropy, 2, 2));
 
-  // 5. Pulmonary Alveolar Lobules (subtle polygonal honeycomb septa)
+  // 5. Pulmonary Alveolar Lobules
   const [lColC, lCol] = makeCanvas(256, 256);
   const [lBmpC, lBmp] = makeCanvas(256, 256);
   lCol.fillStyle = '#d78f89';
@@ -194,7 +236,7 @@ export function createAnatomyTextureSet(maxAnisotropy = 4): AnatomyTextureSet {
   const lungAlbedo = reg(finalizeTexture(lColC, true, maxAnisotropy, 2, 2));
   const lungBump = reg(finalizeTexture(lBmpC, false, maxAnisotropy, 2, 2));
 
-  // 6. Myocardium with Diagonal Muscle Fibers + Branching Coronary Arteries
+  // 6. Myocardium with Diagonal Muscle Fibers + Coronary Arteries
   const [hColC, hCol] = makeCanvas(256, 256);
   const [hBmpC, hBmp] = makeCanvas(256, 256);
   hCol.fillStyle = '#ad272a';
@@ -216,7 +258,6 @@ export function createAnatomyTextureSet(maxAnisotropy = 4): AnatomyTextureSet {
     hBmp.lineTo(256, y + 68);
     hBmp.stroke();
   }
-  // Sub-epicardial coronary fat & arterial twigs
   hCol.strokeStyle = '#ff4b4b';
   hCol.lineWidth = 2.6;
   hCol.beginPath();
@@ -235,7 +276,7 @@ export function createAnatomyTextureSet(maxAnisotropy = 4): AnatomyTextureSet {
   const heartAlbedo = reg(finalizeTexture(hColC, true, maxAnisotropy, 1, 1));
   const heartBump = reg(finalizeTexture(hBmpC, false, maxAnisotropy, 1, 1));
 
-  // 7. Hepatic Parenchyma (Rich mahogany liver texture)
+  // 7. Hepatic Parenchyma
   const [liC, li] = makeCanvas(128, 128);
   li.fillStyle = '#7e2f24';
   li.fillRect(0, 0, 128, 128);
@@ -249,7 +290,7 @@ export function createAnatomyTextureSet(maxAnisotropy = 4): AnatomyTextureSet {
   }
   const liverAlbedo = reg(finalizeTexture(liC, true, maxAnisotropy, 2, 2));
 
-  // 8. Intestinal Haustra & Plicae Circulares
+  // 8. Intestinal Haustra
   const [inColC, inCol] = makeCanvas(256, 128);
   const [inBmpC, inBmp] = makeCanvas(256, 128);
   inCol.fillStyle = '#cf7f69';
@@ -269,35 +310,9 @@ export function createAnatomyTextureSet(maxAnisotropy = 4): AnatomyTextureSet {
   const intestineAlbedo = reg(finalizeTexture(inColC, true, maxAnisotropy, 6, 1));
   const intestineBump = reg(finalizeTexture(inBmpC, false, maxAnisotropy, 6, 1));
 
-  // 9. Calibrated Anatomical Specimen Plinth Ring
-  const [stC, st] = makeCanvas(256, 256);
-  st.clearRect(0, 0, 256, 256);
-  const rad = st.createRadialGradient(128, 128, 12, 128, 128, 124);
-  rad.addColorStop(0, 'rgba(12, 12, 12, 0.16)');
-  rad.addColorStop(0.55, 'rgba(12, 12, 12, 0.06)');
-  rad.addColorStop(1, 'rgba(12, 12, 12, 0)');
-  st.fillStyle = rad;
-  st.fillRect(0, 0, 256, 256);
-  st.strokeStyle = 'rgba(12, 12, 12, 0.18)';
-  st.lineWidth = 1.5;
-  st.beginPath();
-  st.arc(128, 128, 92, 0, Math.PI * 2);
-  st.stroke();
-  st.strokeStyle = 'rgba(255, 107, 26, 0.38)';
-  st.lineWidth = 1.5;
-  st.beginPath();
-  st.arc(128, 128, 114, 0, Math.PI * 2);
-  st.stroke();
-  // Crosshair ticks
-  for (let d = 0; d < 12; d++) {
-    const a = (d / 12) * Math.PI * 2;
-    st.strokeStyle = d % 3 === 0 ? 'rgba(255, 107, 26, 0.5)' : 'rgba(12, 12, 12, 0.18)';
-    st.beginPath();
-    st.moveTo(128 + Math.cos(a) * 108, 128 + Math.sin(a) * 108);
-    st.lineTo(128 + Math.cos(a) * 118, 128 + Math.sin(a) * 118);
-    st.stroke();
-  }
-  const stageRingAlbedo = reg(finalizeTexture(stC, true, maxAnisotropy, 1, 1));
+  // 9. Calibrated Anatomical Specimen Plinth Rings (Light + Dark theme)
+  const stageRingLightAlbedo = reg(finalizeTexture(createStageRingCanvas(false), true, maxAnisotropy, 1, 1));
+  const stageRingDarkAlbedo = reg(finalizeTexture(createStageRingCanvas(true), true, maxAnisotropy, 1, 1));
 
   return {
     brainAlbedo,
@@ -314,7 +329,8 @@ export function createAnatomyTextureSet(maxAnisotropy = 4): AnatomyTextureSet {
     liverAlbedo,
     intestineAlbedo,
     intestineBump,
-    stageRingAlbedo,
+    stageRingLightAlbedo,
+    stageRingDarkAlbedo,
     dispose() {
       for (const t of created) {
         t.dispose();

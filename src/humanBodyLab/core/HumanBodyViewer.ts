@@ -66,6 +66,8 @@ export class HumanBodyViewer {
   private envTex: THREE.Texture;
   private model: BuiltAnatomyModel;
   private ground: THREE.Mesh;
+  private groundMat: THREE.ShadowMaterial;
+  private hemiLight: THREE.HemisphereLight;
   private sliceRing: THREE.LineSegments;
   private raycaster = new THREE.Raycaster();
   private ptr = new THREE.Vector2();
@@ -83,8 +85,11 @@ export class HumanBodyViewer {
   private explodeCurrent = 0;
   private explodeTarget = 0;
   private lastTickTime = performance.now();
+  private hiddenOrgans = new Set<string>();
   private systemVisibility: Record<BodySystemId, boolean> = {
+    integumentary: true,
     skeletal: true,
+    articular: true,
     muscular: false,
     cardiovascular: true,
     respiratory: true,
@@ -92,6 +97,7 @@ export class HumanBodyViewer {
     digestive: true,
     urinary: true,
     endocrine: true,
+    lymphatic: true,
   };
   private width = 800;
   private height = 600;
@@ -128,7 +134,7 @@ export class HumanBodyViewer {
     renderer.setClearColor(0x000000, 0);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.06;
+    renderer.toneMappingExposure = 1.08;
     renderer.localClippingEnabled = true;
     renderer.shadowMap.enabled = !this.isSoftwareGl;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -148,12 +154,12 @@ export class HumanBodyViewer {
     pmrem.dispose();
     roomEnv.dispose();
     scene.environment = this.envTex;
-    scene.environmentIntensity = 0.56;
+    scene.environmentIntensity = 0.6;
 
     this.camera = new THREE.PerspectiveCamera(27, 1, 0.05, 40);
 
-    // 3-Point Studio Illumination Rig (Warm Key + Cool Anterior Fill + Rim Backlight + Hemisphere)
-    const key = new THREE.DirectionalLight(0xfff5e8, 2.2);
+    // 3-Point Studio Illumination Rig
+    const key = new THREE.DirectionalLight(0xfff5e8, 2.25);
     key.position.set(-2.3, 3.3, 2.7);
     key.castShadow = !this.isSoftwareGl;
     const shadowRes = Math.min(lowMem ? 512 : 1024, renderer.capabilities.maxTextureSize);
@@ -168,21 +174,19 @@ export class HumanBodyViewer {
     key.shadow.normalBias = 0.018;
     scene.add(key);
 
-    const fill = new THREE.DirectionalLight(0xf3f7ff, 0.68);
+    const fill = new THREE.DirectionalLight(0xeef5ff, 0.72);
     fill.position.set(1.8, 1.2, 2.5);
     scene.add(fill);
 
-    const rim = new THREE.DirectionalLight(0xd5e6ff, 0.88);
+    const rim = new THREE.DirectionalLight(0xcbe2ff, 0.96);
     rim.position.set(2.4, 2.0, -2.8);
     scene.add(rim);
 
-    scene.add(new THREE.HemisphereLight(0xfaf8f5, 0xc7c2b8, 0.42));
+    this.hemiLight = new THREE.HemisphereLight(0xf6f8fc, 0x2a3140, 0.46);
+    scene.add(this.hemiLight);
 
-    // Ground shadow receiver on plinth
-    this.ground = new THREE.Mesh(
-      new THREE.CircleGeometry(1.4, 36),
-      new THREE.ShadowMaterial({ opacity: 0.22, color: 0x161614 })
-    );
+    this.groundMat = new THREE.ShadowMaterial({ opacity: 0.28, color: 0x04070d });
+    this.ground = new THREE.Mesh(new THREE.CircleGeometry(1.4, 36), this.groundMat);
     this.ground.rotation.x = -Math.PI / 2;
     this.ground.position.y = -0.958;
     this.ground.receiveShadow = true;
@@ -191,7 +195,7 @@ export class HumanBodyViewer {
     const ringGeo = new THREE.EdgesGeometry(new THREE.PlaneGeometry(0.68, 0.68));
     this.sliceRing = new THREE.LineSegments(
       ringGeo,
-      new THREE.LineBasicMaterial({ color: 0xff6b1a, transparent: true, opacity: 0.72 })
+      new THREE.LineBasicMaterial({ color: 0xff6b1a, transparent: true, opacity: 0.78 })
     );
     this.sliceRing.visible = false;
     scene.add(this.sliceRing);
@@ -207,10 +211,10 @@ export class HumanBodyViewer {
     controls.rotateSpeed = 0.85;
     controls.zoomSpeed = 0.92;
     controls.panSpeed = 0.8;
-    controls.minDistance = 0.42;
+    controls.minDistance = 0.4;
     controls.maxDistance = 6.2;
-    controls.minPolarAngle = 0.1;
-    controls.maxPolarAngle = Math.PI - 0.1;
+    controls.minPolarAngle = 0.08;
+    controls.maxPolarAngle = Math.PI - 0.08;
     if (THREE.TOUCH) {
       controls.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN };
     }
@@ -280,6 +284,22 @@ export class HumanBodyViewer {
     Object.assign(this.callbacks, next);
   }
 
+  public setTheme(theme: 'dark' | 'light') {
+    if (theme === 'dark') {
+      this.hemiLight.groundColor.set('#2a3140');
+      this.groundMat.color.set('#04070d');
+      this.groundMat.opacity = 0.28;
+      this.scene.environmentIntensity = 0.62;
+    } else {
+      this.hemiLight.groundColor.set('#c7c2b8');
+      this.groundMat.color.set('#161614');
+      this.groundMat.opacity = 0.22;
+      this.scene.environmentIntensity = 0.56;
+    }
+    this.model.setTheme(theme);
+    this.dirty = true;
+  }
+
   private updatePtr(e: PointerEvent) {
     const rect = this.renderer.domElement.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
@@ -301,11 +321,24 @@ export class HumanBodyViewer {
         }
         cur = cur.parent;
       }
-      if (visible && h.object.userData.organId) {
-        return String(h.object.userData.organId);
+      const organId = h.object.userData.organId ? String(h.object.userData.organId) : null;
+      if (!visible || !organId) continue;
+      // Let rays pass cleanly through the semi-transparent surface shell to internal anatomy
+      if (organId === 'skin_envelope' && hits.some((other) => other.object.userData.organId !== 'skin_envelope' && this.isMeshVisible(other.object))) {
+        continue;
       }
+      return organId;
     }
     return null;
+  }
+
+  private isMeshVisible(obj: THREE.Object3D): boolean {
+    let cur: THREE.Object3D | null = obj;
+    while (cur) {
+      if (!cur.visible) return false;
+      cur = cur.parent;
+    }
+    return true;
   }
 
   private setHover(organId: string | null) {
@@ -328,7 +361,7 @@ export class HumanBodyViewer {
     this.dirty = true;
   }
 
-  private animateCameraTo(endTarget: THREE.Vector3, endPos: THREE.Vector3, durMs = 650) {
+  private animateCameraTo(endTarget: THREE.Vector3, endPos: THREE.Vector3, durMs = 620) {
     if (durMs <= 0) {
       this.controls.target.copy(endTarget);
       this.camera.position.copy(endPos);
@@ -354,7 +387,7 @@ export class HumanBodyViewer {
     const target = new THREE.Vector3(0, targetY, 0);
     const fitD = this.model.radius * 2.15 * (cfg.zoomMul ?? 1.0);
     const dir = new THREE.Vector3(...cfg.dir).normalize();
-    this.animateCameraTo(target, target.clone().addScaledVector(dir, fitD), animate ? 620 : 0);
+    this.animateCameraTo(target, target.clone().addScaledVector(dir, fitD), animate ? 600 : 0);
   }
 
   public focusOrgan(organId: string, animate = true) {
@@ -369,8 +402,8 @@ export class HumanBodyViewer {
     if (dir.lengthSq() < 0.001) dir.set(0, 0.1, 1).normalize();
     const box = grp ? new THREE.Box3().setFromObject(grp) : null;
     const size = box ? box.getSize(new THREE.Vector3()).length() : 0.25;
-    const dist = Math.max(0.68, Math.min(2.2, size * 2.6 + 0.45));
-    this.animateCameraTo(target, target.clone().addScaledVector(dir, dist), animate ? 620 : 0);
+    const dist = Math.max(0.62, Math.min(2.3, size * 2.5 + 0.44));
+    this.animateCameraTo(target, target.clone().addScaledVector(dir, dist), animate ? 600 : 0);
   }
 
   public zoomStep(factor: number) {
@@ -394,6 +427,12 @@ export class HumanBodyViewer {
     this.dirty = true;
   }
 
+  public setHiddenOrgans(hiddenIds: Set<string>) {
+    this.hiddenOrgans = new Set(hiddenIds);
+    this.model.setHiddenOrgans(this.hiddenOrgans);
+    this.dirty = true;
+  }
+
   public setExplode(amount: number) {
     this.explodeTarget = Math.max(0, Math.min(1, amount));
     this.dirty = true;
@@ -401,11 +440,6 @@ export class HumanBodyViewer {
 
   public setXRay(enabled: boolean) {
     this.model.setXRay(enabled);
-    this.dirty = true;
-  }
-
-  public setShellMode(mode: 'ghost' | 'hidden') {
-    this.model.setShellMode(mode);
     this.dirty = true;
   }
 
@@ -470,14 +504,19 @@ export class HumanBodyViewer {
     }
     const out: LandmarkProjection[] = [];
     for (const org of ORGANS) {
-      if (!this.systemVisibility[org.systemId]) continue;
+      if (!this.systemVisibility[org.systemId] || this.hiddenOrgans.has(org.id)) continue;
+      if (org.id === 'skin_envelope') continue;
       const anchor = this.model.anchors[org.id];
       const grp = this.model.organGroups[org.id];
       if (!anchor) continue;
       _projVec.copy(anchor);
       if (grp) _projVec.add(grp.position);
       _projVec.project(this.camera);
-      const inView = _projVec.z >= -1 && _projVec.z <= 1 && Math.abs(_projVec.x) <= 1.05 && Math.abs(_projVec.y) <= 1.05;
+      const inView =
+        _projVec.z >= -1 &&
+        _projVec.z <= 1 &&
+        Math.abs(_projVec.x) <= 1.05 &&
+        Math.abs(_projVec.y) <= 1.05;
       out.push({
         id: org.id,
         name: org.name.split('(')[0].trim(),
@@ -585,7 +624,7 @@ export class HumanBodyViewer {
     this.controls.dispose();
     this.model.dispose();
     this.ground.geometry.dispose();
-    (this.ground.material as THREE.Material).dispose();
+    this.groundMat.dispose();
     this.sliceRing.geometry.dispose();
     (this.sliceRing.material as THREE.Material).dispose();
     this.envTex.dispose();

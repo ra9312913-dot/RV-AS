@@ -407,7 +407,8 @@ class MainActivity : AppCompatActivity() {
                             else -> null
                         }
                     }
-                    val desc = vol.getDescription(this) ?: (if (vol.isRemovable) "USB / External Drive" else "Internal Storage")
+                    val desc = vol.getDescription(this).takeIf { !it.isNullOrBlank() }
+                        ?: (if (vol.isRemovable) "USB / External Drive" else "Internal Storage")
                     val id = vol.uuid ?: (if (vol.isPrimary) "primary" else "vol_${roots.size}")
                     addCandidate(id, desc, dir, vol.isRemovable)
                 }
@@ -1357,7 +1358,7 @@ class MainActivity : AppCompatActivity() {
         webView.loadUrl("https://appassets.androidplatform.net/index.html")
         stageIncomingIntentUri(intent)
 
-        addOnNewIntentListener { newIntent ->
+        addOnNewIntentListener { newIntent: Intent ->
             setIntent(newIntent)
             stageIncomingIntentUri(newIntent)
         }

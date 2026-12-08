@@ -307,7 +307,10 @@ export default function App() {
       <main
         ref={screenRef}
         className={
-          current.name === 'robotics' || current.name === 'oldmaps'
+          current.name === 'robotics' ||
+          current.name === 'biolab' ||
+          current.name === 'humanbody' ||
+          current.name === 'oldmaps'
             ? 'flex-1 overflow-y-auto p-0'
             : 'flex-1 overflow-y-auto px-4 py-6 sm:px-6 sm:py-8 pb-[calc(48px+env(safe-area-inset-bottom,0px))]'
         }

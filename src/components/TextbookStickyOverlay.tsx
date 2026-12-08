@@ -15,6 +15,11 @@ import {
 import type { InkTool, StickyNote, StickyNoteColor, Stroke, StrokePoint } from '../types';
 import { uid } from '../db/studyDb';
 import { getSafeDpr } from '../utils/deviceMemory';
+import {
+  createStylusGuardState,
+  isHardwareStylusEvent,
+  resolveCanvasPointerAction,
+} from '../utils/stylusInput';
 
 export const STICKY_COLORS: Array<{
   id: StickyNoteColor;
@@ -192,6 +197,7 @@ const StickyInkCanvas: React.FC<StickyInkCanvasProps> = ({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const activeStrokeRef = useRef<Stroke | null>(null);
   const activePointerIdRef = useRef<number | null>(null);
+  const stylusGuardRef = useRef(createStylusGuardState());
   const strokesRef = useRef<Stroke[]>(strokes);
   strokesRef.current = strokes;
 
@@ -230,11 +236,17 @@ const StickyInkCanvas: React.FC<StickyInkCanvasProps> = ({
     if (!interactive) return;
     e.stopPropagation();
 
-    // Palm rejection: when fingerDraw is off, ignore finger touches so stylus writes cleanly
-    if (e.pointerType === 'touch' && !fingerDraw) {
-      onTouchBlocked();
+    const action = resolveCanvasPointerAction(e.nativeEvent, fingerDraw, stylusGuardRef.current);
+    if (action !== 'draw') {
+      if (action === 'pan') onTouchBlocked();
       return;
     }
+
+    const isPen = isHardwareStylusEvent(e.nativeEvent);
+    stylusGuardRef.current.activePointerId = e.pointerId;
+    stylusGuardRef.current.activePointerKind = isPen
+      ? 'pen'
+      : (e.pointerType as 'touch' | 'mouse') || 'mouse';
 
     e.preventDefault();
     const canvas = canvasRef.current;
@@ -246,7 +258,7 @@ const StickyInkCanvas: React.FC<StickyInkCanvasProps> = ({
       }
     }
 
-    const isBarrelEraser = e.pointerType === 'pen' && ((e.buttons & 32) === 32 || e.button === 5);
+    const isBarrelEraser = isPen && ((e.buttons & 32) === 32 || e.button === 5);
     const effectiveTool: InkTool = isBarrelEraser ? 'eraser' : tool;
     const pt = toNormalizedPoint(e.clientX, e.clientY, e.pressure);
 
@@ -265,6 +277,9 @@ const StickyInkCanvas: React.FC<StickyInkCanvasProps> = ({
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (activePointerIdRef.current !== e.pointerId || !activeStrokeRef.current) return;
+    if (isHardwareStylusEvent(e.nativeEvent)) {
+      stylusGuardRef.current.lastPenAt = Date.now();
+    }
     e.preventDefault();
     e.stopPropagation();
 
@@ -286,7 +301,13 @@ const StickyInkCanvas: React.FC<StickyInkCanvasProps> = ({
   };
 
   const finishStroke = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (activePointerIdRef.current !== e.pointerId || !activeStrokeRef.current) return;
+    if (activePointerIdRef.current !== e.pointerId) return;
+    if (stylusGuardRef.current.activePointerKind === 'pen') {
+      stylusGuardRef.current.lastPenAt = Date.now();
+    }
+    stylusGuardRef.current.activePointerId = null;
+    stylusGuardRef.current.activePointerKind = null;
+    if (!activeStrokeRef.current) return;
     e.stopPropagation();
     const finished = activeStrokeRef.current;
     activeStrokeRef.current = null;
@@ -306,7 +327,7 @@ const StickyInkCanvas: React.FC<StickyInkCanvasProps> = ({
       style={{
         width,
         height,
-        touchAction: interactive && fingerDraw ? 'none' : 'pan-x pan-y',
+        touchAction: interactive ? 'none' : 'pan-x pan-y',
         pointerEvents: interactive ? 'auto' : 'none',
       }}
       className={`absolute inset-0 block ${

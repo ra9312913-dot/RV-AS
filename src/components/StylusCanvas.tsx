@@ -28,6 +28,11 @@ import {
   snapPoint,
   type GeometryTool,
 } from '../utils/geometryTools';
+import {
+  createStylusGuardState,
+  isHardwareStylusEvent,
+  resolveCanvasPointerAction,
+} from '../utils/stylusInput';
 
 interface StylusCanvasProps {
   strokes: Stroke[];
@@ -153,8 +158,16 @@ export const StylusCanvas: React.FC<StylusCanvasProps> = ({
     else setLocalZoom(next);
   };
 
+  const scrollFrameRef = useRef<HTMLDivElement | null>(null);
   const activeStrokeRef = useRef<Stroke | null>(null);
   const activePointerIdRef = useRef<number | null>(null);
+  const stylusGuardRef = useRef(createStylusGuardState());
+  const fingerPanRef = useRef<{
+    pointerId: number;
+    lastX: number;
+    lastY: number;
+    moved: boolean;
+  } | null>(null);
   const pinchStartRef = useRef<{ dist: number; zoom: number } | null>(null);
   const strokesRef = useRef<Stroke[]>(strokes);
   strokesRef.current = strokes;
@@ -259,7 +272,7 @@ export const StylusCanvas: React.FC<StylusCanvasProps> = ({
   );
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (pinchStartRef.current) return;
+    if (pinchStartRef.current && !isHardwareStylusEvent(e.nativeEvent)) return;
 
     // Direct on-canvas typing mode: tap anywhere to create a text box right on the paper
     if (textMode && onChangeTextBoxes) {
@@ -281,16 +294,29 @@ export const StylusCanvas: React.FC<StylusCanvasProps> = ({
       return;
     }
 
-    // Palm rejection: if fingerDraw is OFF (and not dragging a shape tool with finger? respect stylus-only!)
-    if (e.pointerType === 'touch' && !fingerDraw) {
-      if (palmHintCount < 2) {
-        setPalmHintCount((c) => c + 1);
-        onToast(
-          'Stylus-only mode active (palm rejected). Pinch with 2 fingers to zoom or tap "Stylus Only" to allow finger ink.'
-        );
-      }
+    const action = resolveCanvasPointerAction(e.nativeEvent, fingerDraw, stylusGuardRef.current);
+    if (action === 'ignore') {
       return;
     }
+
+    // If Stylus Only mode is active and a non-stylus finger drags on the canvas, pan smoothly instead of drawing
+    if (action === 'pan') {
+      fingerPanRef.current = {
+        pointerId: e.pointerId,
+        lastX: e.clientX,
+        lastY: e.clientY,
+        moved: false,
+      };
+      return;
+    }
+
+    // Hardware pen always overrides any in-progress finger pan
+    fingerPanRef.current = null;
+    const isPen = isHardwareStylusEvent(e.nativeEvent);
+    stylusGuardRef.current.activePointerId = e.pointerId;
+    stylusGuardRef.current.activePointerKind = isPen
+      ? 'pen'
+      : (e.pointerType as 'touch' | 'mouse') || 'mouse';
 
     e.preventDefault();
     const canvas = canvasRef.current;
@@ -302,7 +328,7 @@ export const StylusCanvas: React.FC<StylusCanvasProps> = ({
       }
     }
 
-    const isBarrelEraser = e.pointerType === 'pen' && ((e.buttons & 32) === 32 || e.button === 5);
+    const isBarrelEraser = isPen && ((e.buttons & 32) === 32 || e.button === 5);
     const effectiveTool: InkTool = isBarrelEraser ? 'eraser' : tool;
     onInteract?.();
 
@@ -358,7 +384,30 @@ export const StylusCanvas: React.FC<StylusCanvasProps> = ({
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const pan = fingerPanRef.current;
+    if (pan && pan.pointerId === e.pointerId) {
+      if (stylusGuardRef.current.activePointerKind === 'pen') {
+        fingerPanRef.current = null;
+        return;
+      }
+      const dx = e.clientX - pan.lastX;
+      const dy = e.clientY - pan.lastY;
+      pan.lastX = e.clientX;
+      pan.lastY = e.clientY;
+      if (Math.abs(dx) + Math.abs(dy) >= 2) {
+        pan.moved = true;
+      }
+      if (scrollFrameRef.current) {
+        scrollFrameRef.current.scrollLeft -= dx;
+        scrollFrameRef.current.scrollTop -= dy;
+      }
+      return;
+    }
+
     if (activePointerIdRef.current !== e.pointerId) return;
+    if (isHardwareStylusEvent(e.nativeEvent)) {
+      stylusGuardRef.current.lastPenAt = Date.now();
+    }
 
     // Live geometry preview
     if (geoDragRef.current && geometryTool) {
@@ -419,7 +468,24 @@ export const StylusCanvas: React.FC<StylusCanvasProps> = ({
   };
 
   const finishStroke = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (fingerPanRef.current && fingerPanRef.current.pointerId === e.pointerId) {
+      const wasMoved = fingerPanRef.current.moved;
+      fingerPanRef.current = null;
+      if (!wasMoved && !stylusGuardRef.current.seenHardwarePen && palmHintCount < 2) {
+        setPalmHintCount((c) => c + 1);
+        onToast(
+          'Stylus Only mode is on. Using a capacitive/finger stylus? Tap "Stylus Only" above to switch to Pen + Touch.'
+        );
+      }
+      return;
+    }
+
     if (activePointerIdRef.current !== e.pointerId) return;
+    if (stylusGuardRef.current.activePointerKind === 'pen') {
+      stylusGuardRef.current.lastPenAt = Date.now();
+    }
+    stylusGuardRef.current.activePointerId = null;
+    stylusGuardRef.current.activePointerKind = null;
 
     if (geoDragRef.current && geometryTool) {
       const { start, end } = geoDragRef.current;
@@ -593,7 +659,15 @@ export const StylusCanvas: React.FC<StylusCanvasProps> = ({
     Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
 
   const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    // Never let a palm/finger touch cancel an active hardware stylus stroke
+    if (
+      stylusGuardRef.current.activePointerKind === 'pen' ||
+      Date.now() - stylusGuardRef.current.lastPenAt < 800
+    ) {
+      return;
+    }
     if (e.touches.length === 2) {
+      fingerPanRef.current = null;
       activeStrokeRef.current = null;
       activePointerIdRef.current = null;
       geoDragRef.current = null;
@@ -813,6 +887,7 @@ export const StylusCanvas: React.FC<StylusCanvasProps> = ({
 
       {/* Scrollable & Pinch-Zoomable Stylus Canvas Frame */}
       <div
+        ref={scrollFrameRef}
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
@@ -838,7 +913,7 @@ export const StylusCanvas: React.FC<StylusCanvasProps> = ({
             }`}
             style={{
               aspectRatio: `${LOGICAL_W} / ${LOGICAL_H}`,
-              touchAction: textMode ? 'manipulation' : !fingerDraw ? 'pan-x pan-y' : 'none',
+              touchAction: textMode ? 'manipulation' : 'none',
             }}
           />
 

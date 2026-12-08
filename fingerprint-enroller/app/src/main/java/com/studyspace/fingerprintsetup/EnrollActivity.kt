@@ -112,7 +112,7 @@ class EnrollActivity : AppCompatActivity() {
 
         statusBadge = TextView(this).apply {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            setTypeface(typeface, Typeface.BOLD)
+            setTypeface(null, Typeface.BOLD)
             setTextColor(inkColor)
         }
         statusDetail = TextView(this).apply {

@@ -1,16 +1,16 @@
 import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Activity,
   Dna,
   Droplets,
   Eye,
   HeartPulse,
   Microscope,
-  Play,
   Pause,
+  Play,
   RotateCcw,
   Sun,
 } from 'lucide-react';
+import '../roboticsLab/roboticsLab.css';
 import { getSafeDpr } from '../utils/deviceMemory';
 
 const HumanBodyLabScreen = lazy(() =>
@@ -37,6 +37,7 @@ interface SlideSpec {
   subtitle: string;
   scale100xUm: number;
   stain: string;
+  swatchHex: string;
   organelles: OrganelleInfo[];
 }
 
@@ -47,6 +48,7 @@ const SLIDES: SlideSpec[] = [
     subtitle: 'Eukaryotic Plant Cell · Living Wet Mount',
     scale100xUm: 50,
     stain: 'Unstained natural chlorophyll green',
+    swatchHex: '#2f8545',
     organelles: [
       {
         id: 'cellwall',
@@ -88,6 +90,7 @@ const SLIDES: SlideSpec[] = [
     subtitle: 'Squamous Epithelium · Animal Cell',
     scale100xUm: 40,
     stain: 'Methylene Blue (binds nucleic acids)',
+    swatchHex: '#2563eb',
     organelles: [
       {
         id: 'membrane',
@@ -129,6 +132,7 @@ const SLIDES: SlideSpec[] = [
     subtitle: 'Allium cepa Meristem · Dividing Cell',
     scale100xUm: 35,
     stain: 'Acetocarmine Chromosome Stain',
+    swatchHex: '#be185d',
     organelles: [
       {
         id: 'chromosomes',
@@ -162,6 +166,7 @@ const SLIDES: SlideSpec[] = [
     subtitle: 'Lower Epidermis · Guard Cells & Pore',
     scale100xUm: 45,
     stain: 'Safranin & Fast Green',
+    swatchHex: '#15803d',
     organelles: [
       {
         id: 'guard',
@@ -195,6 +200,7 @@ const SLIDES: SlideSpec[] = [
     subtitle: 'Erythrocytes, Leukocyte & Platelets',
     scale100xUm: 25,
     stain: 'Leishman / Wright Blood Stain',
+    swatchHex: '#ef4444',
     organelles: [
       {
         id: 'rbc',
@@ -228,6 +234,7 @@ const SLIDES: SlideSpec[] = [
     subtitle: 'Prokaryotic Cocci, Bacilli & Spirilla',
     scale100xUm: 12,
     stain: 'Gram Stain (Crystal Violet / Safranin)',
+    swatchHex: '#7c3aed',
     organelles: [
       {
         id: 'bacillus',
@@ -319,7 +326,10 @@ export const BiologyLabScreen: React.FC<{
   const [coarseFocus, setCoarseFocus] = useState<number>(68);
   const [fineFocus, setFineFocus] = useState<number>(50);
   const [diaphragm, setDiaphragm] = useState<number>(78);
-  const [selectedOrganelle, setSelectedOrganelle] = useState<OrganelleInfo | null>(null);
+  const [selectedOrganelle, setSelectedOrganelle] = useState<OrganelleInfo | null>(
+    SLIDES[0].organelles[0]
+  );
+  const [scopeSideTab, setScopeSideTab] = useState<'organelles' | 'notes'>('organelles');
   const [mitosisIdx, setMitosisIdx] = useState<number>(2);
   const [turgorPct, setTurgorPct] = useState<number>(75);
   const [streamPlaying, setStreamPlaying] = useState<boolean>(true);
@@ -379,8 +389,8 @@ export const BiologyLabScreen: React.FC<{
       ctx.save();
       ctx.scale(dpr, dpr);
 
-      // Dark eyepiece surround
-      ctx.fillStyle = '#0c0c0c';
+      // Clean monochrome dark microscope housing well matching Robotics Lab's dark code surface
+      ctx.fillStyle = '#141414';
       ctx.fillRect(0, 0, w, h);
 
       const cx = w / 2;
@@ -400,7 +410,10 @@ export const BiologyLabScreen: React.FC<{
       const grad = ctx.createRadialGradient(cx, cy, radius * 0.1, cx, cy, radius);
       const lum = Math.round(215 + 38 * lightAlpha);
       grad.addColorStop(0, `rgb(${lum}, ${lum}, ${Math.max(198, lum - 6)})`);
-      grad.addColorStop(0.82, `rgb(${Math.round(lum * 0.92)}, ${Math.round(lum * 0.92)}, ${Math.round(lum * 0.88)})`);
+      grad.addColorStop(
+        0.82,
+        `rgb(${Math.round(lum * 0.92)}, ${Math.round(lum * 0.92)}, ${Math.round(lum * 0.88)})`
+      );
       grad.addColorStop(1, '#30302d');
       ctx.fillStyle = grad;
       ctx.fillRect(cx - radius, cy - radius, radius * 2, radius * 2);
@@ -414,18 +427,15 @@ export const BiologyLabScreen: React.FC<{
       ctx.translate(cx, cy);
       ctx.scale(zoomFactor, zoomFactor);
 
-      // Render chosen biological slide
       if (slideId === 'elodea') {
         const cellW = radius * 1.16;
         const cellH = radius * 0.74;
-        // Cell wall outer & inner
         ctx.fillStyle = '#d7ecd5';
         ctx.strokeStyle = '#2d5a34';
         ctx.lineWidth = 6;
         ctx.fillRect(-cellW / 2, -cellH / 2, cellW, cellH);
         ctx.strokeRect(-cellW / 2, -cellH / 2, cellW, cellH);
 
-        // Adjacent neighboring brick cells hints
         ctx.strokeStyle = 'rgba(45, 90, 52, 0.35)';
         ctx.lineWidth = 3;
         ctx.strokeRect(-cellW / 2 - cellW, -cellH / 2, cellW, cellH);
@@ -433,7 +443,6 @@ export const BiologyLabScreen: React.FC<{
         ctx.strokeRect(-cellW / 2, -cellH / 2 - cellH, cellW, cellH);
         ctx.strokeRect(-cellW / 2, cellH / 2, cellW, cellH);
 
-        // Central Vacuole
         ctx.fillStyle = 'rgba(182, 226, 240, 0.62)';
         ctx.strokeStyle = '#3c8ea8';
         ctx.lineWidth = 1.6;
@@ -442,7 +451,6 @@ export const BiologyLabScreen: React.FC<{
         ctx.fill();
         ctx.stroke();
 
-        // Nucleus pushed against peripheral cytoplasm
         ctx.fillStyle = '#70608c';
         ctx.beginPath();
         ctx.arc(-cellW * 0.32, cellH * 0.24, radius * 0.085, 0, Math.PI * 2);
@@ -452,7 +460,6 @@ export const BiologyLabScreen: React.FC<{
         ctx.arc(-cellW * 0.32, cellH * 0.24, radius * 0.03, 0, Math.PI * 2);
         ctx.fill();
 
-        // Streaming chloroplasts orbiting perimeter
         for (let i = 0; i < 14; i++) {
           const ang = (i / 14) * Math.PI * 2 + (streamPlaying ? timeSec * 0.42 : 0);
           const ox = Math.cos(ang) * cellW * 0.41;
@@ -470,7 +477,6 @@ export const BiologyLabScreen: React.FC<{
           ctx.restore();
         }
       } else if (slideId === 'cheek') {
-        // Organic squamous membrane outline
         ctx.fillStyle = 'rgba(147, 197, 253, 0.42)';
         ctx.strokeStyle = '#2563eb';
         ctx.lineWidth = 2.4;
@@ -486,7 +492,6 @@ export const BiologyLabScreen: React.FC<{
         ctx.fill();
         ctx.stroke();
 
-        // Granular cytoplasm speckles
         ctx.fillStyle = 'rgba(30, 64, 175, 0.28)';
         for (let i = 0; i < 24; i++) {
           const ang = i * 1.9;
@@ -496,7 +501,6 @@ export const BiologyLabScreen: React.FC<{
           ctx.fill();
         }
 
-        // Mitochondria ovals
         ctx.fillStyle = '#ea580c';
         for (const [mx, my, rot] of [
           [-radius * 0.28, radius * 0.18, 0.5],
@@ -512,7 +516,6 @@ export const BiologyLabScreen: React.FC<{
           ctx.restore();
         }
 
-        // Dark methylene-blue nucleus
         ctx.fillStyle = '#1e3a8a';
         ctx.beginPath();
         ctx.arc(-4, -5, radius * 0.115, 0, Math.PI * 2);
@@ -553,7 +556,6 @@ export const BiologyLabScreen: React.FC<{
             ctx.stroke();
           }
         } else if (stage === 'metaphase') {
-          // Spindle fibers
           ctx.strokeStyle = 'rgba(157, 23, 77, 0.3)';
           ctx.lineWidth = 1.2;
           for (let i = -3; i <= 3; i++) {
@@ -598,7 +600,6 @@ export const BiologyLabScreen: React.FC<{
             ctx.stroke();
           }
         } else {
-          // Telophase + cell plate
           ctx.fillStyle = 'rgba(190, 24, 93, 0.24)';
           ctx.beginPath();
           ctx.arc(-bw * 0.24, 0, radius * 0.12, 0, Math.PI * 2);
@@ -614,7 +615,6 @@ export const BiologyLabScreen: React.FC<{
           ctx.setLineDash([]);
         }
       } else if (slideId === 'stomata') {
-        // Epidermal background tiles
         ctx.strokeStyle = 'rgba(22, 101, 52, 0.35)';
         ctx.lineWidth = 2;
         for (const [ex, ey] of [
@@ -627,13 +627,11 @@ export const BiologyLabScreen: React.FC<{
         }
 
         const aperture = 4 + (turgorPct / 100) * 26;
-        // Stomatal pore
         ctx.fillStyle = '#1f2937';
         ctx.beginPath();
         ctx.ellipse(0, 0, aperture, radius * 0.24, 0, 0, Math.PI * 2);
         ctx.fill();
 
-        // Guard cells
         ctx.fillStyle = '#86efac';
         ctx.strokeStyle = '#14532d';
         ctx.lineWidth = 3;
@@ -650,7 +648,6 @@ export const BiologyLabScreen: React.FC<{
           );
           ctx.fill();
           ctx.stroke();
-          // Chloroplasts inside guard cell
           ctx.fillStyle = '#15803d';
           for (let k = -2; k <= 2; k++) {
             ctx.beginPath();
@@ -677,7 +674,6 @@ export const BiologyLabScreen: React.FC<{
           ctx.arc(bx * radius, by * radius, radius * 0.036, 0, Math.PI * 2);
           ctx.fill();
         }
-        // Neutrophil WBC
         ctx.fillStyle = '#e0e7ff';
         ctx.strokeStyle = '#4338ca';
         ctx.lineWidth = 2;
@@ -685,7 +681,6 @@ export const BiologyLabScreen: React.FC<{
         ctx.arc(0.14 * radius, 0.06 * radius, radius * 0.145, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
-        // Multi-lobed nucleus
         ctx.fillStyle = '#312e81';
         for (const [lx, ly] of [
           [0.1, 0.02], [0.18, 0.04], [0.14, 0.12],
@@ -694,7 +689,6 @@ export const BiologyLabScreen: React.FC<{
           ctx.arc(lx * radius, ly * radius, radius * 0.04, 0, Math.PI * 2);
           ctx.fill();
         }
-        // Platelets
         ctx.fillStyle = '#7c3aed';
         for (const [px, py] of [
           [0.42, -0.3], [0.46, -0.26], [-0.14, -0.05],
@@ -704,8 +698,6 @@ export const BiologyLabScreen: React.FC<{
           ctx.fill();
         }
       } else {
-        // Bacteria shapes
-        // Bacillus with flagellum
         ctx.save();
         ctx.translate(-0.22 * radius, -0.1 * radius);
         ctx.fillStyle = '#7c3aed';
@@ -720,14 +712,12 @@ export const BiologyLabScreen: React.FC<{
         ctx.stroke();
         ctx.restore();
 
-        // Diplococci spheres
         ctx.fillStyle = '#6d28d9';
         ctx.beginPath();
         ctx.arc(0.32 * radius, 0.2 * radius, radius * 0.05, 0, Math.PI * 2);
         ctx.arc(0.42 * radius, 0.24 * radius, radius * 0.05, 0, Math.PI * 2);
         ctx.fill();
 
-        // Spirillum
         ctx.strokeStyle = '#db2777';
         ctx.lineWidth = 5;
         ctx.lineCap = 'round';
@@ -740,10 +730,9 @@ export const BiologyLabScreen: React.FC<{
         ctx.stroke();
       }
 
-      ctx.restore(); // un-zoom
+      ctx.restore();
       if ('filter' in ctx) ctx.filter = 'none';
 
-      // Clickable calibration pointer crosshair & organelle hotspot pins
       ctx.strokeStyle = 'rgba(12, 12, 12, 0.25)';
       ctx.lineWidth = 1;
       ctx.beginPath();
@@ -766,9 +755,8 @@ export const BiologyLabScreen: React.FC<{
         ctx.stroke();
       }
 
-      ctx.restore(); // unclip circle
+      ctx.restore();
 
-      // Eyepiece optical vignette & graduated reticle ring
       const vigGrad = ctx.createRadialGradient(cx, cy, radius * 0.74, cx, cy, radius);
       vigGrad.addColorStop(0, 'rgba(0,0,0,0)');
       vigGrad.addColorStop(1, 'rgba(0,0,0,0.34)');
@@ -784,18 +772,17 @@ export const BiologyLabScreen: React.FC<{
       ctx.stroke();
       ctx.beginPath();
       ctx.arc(cx, cy, radius - 3, 0, Math.PI * 2);
-      ctx.strokeStyle = 'rgba(255, 107, 26, 0.35)';
+      ctx.strokeStyle = 'rgba(255, 107, 26, 0.4)';
       ctx.lineWidth = 1.2;
       ctx.stroke();
 
-      // Scale bar readout (bottom-left of lens)
       const scaleUm = Math.round(activeSlide.scale100xUm * (40 / objective));
-      ctx.fillStyle = '#f9f9f7';
+      ctx.fillStyle = '#f2f2ef';
       ctx.font = '700 11px "JetBrains Mono", monospace';
       ctx.fillText(`${objective * 10}× TOTAL`, 14, 22);
       ctx.fillText(`Scale ≈ ${scaleUm} µm`, 14, h - 14);
       ctx.textAlign = 'right';
-      ctx.fillStyle = focusErrorPx < 0.8 ? '#ff6b1a' : '#a1a1aa';
+      ctx.fillStyle = focusErrorPx < 0.8 ? '#ff6b1a' : '#8d8d89';
       ctx.fillText(focusErrorPx < 0.8 ? 'SHARP FOCUS' : 'ADJUST FOCUS', w - 14, 22);
 
       ctx.restore();
@@ -813,7 +800,6 @@ export const BiologyLabScreen: React.FC<{
     ]
   );
 
-  // Clean lightweight animation loop ONLY when Microscope or Photosynthesis needs motion
   useEffect(() => {
     if (module === 'microscope') {
       if (!streamPlaying || (slideId !== 'elodea' && slideId !== 'bacteria')) {
@@ -866,6 +852,7 @@ export const BiologyLabScreen: React.FC<{
     }
     if (best) {
       setSelectedOrganelle(best);
+      setScopeSideTab('organelles');
     }
   };
 
@@ -878,7 +865,7 @@ export const BiologyLabScreen: React.FC<{
         ? 0.92
         : wavelength === 'blue'
         ? 0.86
-        : 0.18; // green is mostly reflected
+        : 0.18;
     const tempCurve =
       tempC > 40
         ? Math.max(0, 1 - (tempC - 40) * 0.1)
@@ -906,8 +893,8 @@ export const BiologyLabScreen: React.FC<{
 
   // Module 3 Calculations: Osmosis & Water Potential
   const osmosisStats = useMemo(() => {
-    const cellMolarity = 0.3; // Iso-osmotic physiological reference ~0.30 M sucrose / saline
-    const solutePotKpa = Math.round(-molarity * 2440); // -iCRT approx kPa at 25C
+    const cellMolarity = 0.3;
+    const solutePotKpa = Math.round(-molarity * 2440);
     const turgorKpa =
       molarity < cellMolarity ? Math.round((cellMolarity - molarity) * 1800) : 0;
     const tonicity =
@@ -939,7 +926,7 @@ export const BiologyLabScreen: React.FC<{
       p1[0] + p2[1],
       p1[1] + p2[0],
       p1[1] + p2[1],
-    ].map((g) => g.split('').sort().join('')); // 'tT' -> 'Tt'
+    ].map((g) => g.split('').sort().join(''));
     const counts = { TT: 0, Tt: 0, tt: 0 };
     for (const g of boxes) {
       if (g === 'TT') counts.TT++;
@@ -970,55 +957,60 @@ export const BiologyLabScreen: React.FC<{
     return { clean, dnaTriplets, mrnaTriplets, aminoAcids };
   }, [dnaInput]);
 
+  const scaleUm = Math.round(activeSlide.scale100xUm * (40 / objective));
+
   return (
-    <div className="mx-auto max-w-6xl space-y-4 pb-8">
-      {/* Top Workbench Header & Module Switcher */}
-      <div className="slate-card flex flex-wrap items-center justify-between gap-3 p-4">
-        <div className="flex items-center gap-3">
-          <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-[var(--inv)] text-[var(--or)]">
-            <Microscope className="h-6 w-6" />
-          </div>
-          <div>
-            <h2 className="font-serif-display text-2xl italic leading-tight text-[var(--ink)]">
-              Virtual Biology &amp; Anatomy Lab
-            </h2>
-            <p className="text-xs text-[var(--mute)]">
-              Microscope · Human Body 3D · Photosynthesis · Osmosis · Genetics &amp; DNA
-            </p>
-          </div>
-        </div>
+    <div className="rl-root flex min-h-full flex-col">
+      {/* Sticky Top Header Bar — Exact Robotics Lab Monochrome Chrome */}
+      <header className="top">
+        <button
+          type="button"
+          className="brand"
+          onClick={() => setModule('microscope')}
+        >
+          <Microscope className="ico brand__mark" aria-hidden="true" />
+          <span className="brand__name">Biology Lab</span>
+        </button>
 
-        <div className="flex flex-wrap items-center gap-1.5">
+        <nav className="nav" aria-label="Biology Lab modules">
           {[
-            { id: 'microscope' as const, label: 'Microscope', icon: <Microscope className="h-4 w-4" /> },
-            { id: 'humanbody' as const, label: 'Human Body 3D', icon: <HeartPulse className="h-4 w-4" /> },
-            { id: 'photosynthesis' as const, label: 'Photosynthesis', icon: <Sun className="h-4 w-4" /> },
-            { id: 'osmosis' as const, label: 'Osmosis Lab', icon: <Droplets className="h-4 w-4" /> },
-            { id: 'genetics' as const, label: 'Genetics & DNA', icon: <Dna className="h-4 w-4" /> },
-          ].map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setModule(tab.id)}
-              className={`flex min-h-[42px] items-center gap-1.5 rounded-xl px-3.5 text-xs font-semibold whitespace-nowrap ${
-                module === tab.id ? 'slate-btn-or' : 'slate-btn'
-              }`}
-            >
-              {tab.icon}
-              {tab.label}
-            </button>
-          ))}
-        </div>
-      </div>
+            { id: 'microscope' as const, label: 'Microscope', icon: <Microscope className="ico" /> },
+            { id: 'humanbody' as const, label: 'Human Body 3D', icon: <HeartPulse className="ico" /> },
+            { id: 'photosynthesis' as const, label: 'Photosynthesis', icon: <Sun className="ico" /> },
+            { id: 'osmosis' as const, label: 'Osmosis Lab', icon: <Droplets className="ico" /> },
+            { id: 'genetics' as const, label: 'Genetics & DNA', icon: <Dna className="ico" /> },
+          ].map((tab) => {
+            const active = module === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setModule(tab.id)}
+                aria-pressed={active}
+                className={`nav__link gap-1.5 ${active ? 'is-active' : ''}`}
+              >
+                {tab.icon}
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+      </header>
 
-      {/* MODULE 0: HUMAN BODY 3D (Embedded inside Biology Lab, lazy-loaded for 3 GB RAM) */}
+      {/* MODULE 0: HUMAN BODY 3D (Matched Robotics Lab monochrome paper & orange palette) */}
       {module === 'humanbody' && (
         <Suspense
           fallback={
-            <div className="slate-card flex min-h-[420px] flex-col items-center justify-center p-8 text-center">
-              <HeartPulse className="mb-2 h-8 w-8 animate-pulse text-[var(--or)]" />
-              <p className="text-sm font-semibold text-[var(--ink)]">Loading 3D Human Anatomy Atlas...</p>
-              <p className="mt-1 text-xs text-[var(--mute)]">Preparing organs, procedural textures &amp; dissection engine</p>
+            <div className="wrap wrap--page flex items-center justify-center py-20">
+              <div className="frost max-w-md p-6 text-center">
+                <p className="kicker">3D Anatomy Engine</p>
+                <p className="mt-2 font-[var(--serif)] text-lg font-semibold">
+                  Loading 3D Human Anatomy Atlas…
+                </p>
+                <p className="muted mt-1 text-xs">
+                  Preparing organs, procedural textures &amp; dissection engine
+                </p>
+              </div>
             </div>
           }
         >
@@ -1026,437 +1018,607 @@ export const BiologyLabScreen: React.FC<{
         </Suspense>
       )}
 
-      {/* MODULE 1: COMPOUND MICROSCOPE */}
+      {/* MODULE 1: COMPOUND MICROSCOPE — Exact Robotics Lab 3-Column Workbench Frame */}
       {module === 'microscope' && (
-        <div className="grid gap-4 lg:grid-cols-12">
-          {/* Left Slides & Optical Controls */}
-          <div className="slate-card space-y-4 p-4 lg:col-span-5">
-            <div>
-              <div className="mb-2 text-xs font-semibold text-[var(--mute)]">Prepared Slides (06)</div>
-              <div className="grid grid-cols-2 gap-2">
-                {SLIDES.map((s) => (
-                  <button
-                    key={s.id}
-                    type="button"
-                    onClick={() => {
-                      setSlideId(s.id);
-                      setSelectedOrganelle(s.organelles[0] || null);
-                    }}
-                    className={`min-h-[46px] rounded-xl px-3 py-2 text-left text-xs font-semibold transition ${
-                      slideId === s.id ? 'slate-btn-inv' : 'slate-btn'
-                    }`}
-                  >
-                    <div className="truncate">{s.title}</div>
-                  </button>
-                ))}
-              </div>
-            </div>
+        <section className="labsec rl-page">
+          <div className="wrap wrap--page">
+            <header className="sec-head">
+              <p className="kicker">
+                <span className="kicker__n">01</span>Optical Instrumentation · Compound Light Microscope
+              </p>
+              <h2>Inspect stained specimens &amp; organelles</h2>
+              <p className="lead">
+                Select a prepared slide from the tray, dial coarse and fine focus knobs with the iris diaphragm, and tap organelles directly inside the eyepiece.
+              </p>
+            </header>
 
-            <div className="border-t border-[var(--line)] pt-3">
-              <div className="mb-2 flex items-center justify-between text-xs font-semibold text-[var(--mute)]">
-                <span>Objective Lens (10× Eyepiece)</span>
-                <span className="font-mono text-[var(--or)] tabular-nums">{objective * 10}× Total</span>
-              </div>
-              <div className="grid grid-cols-4 gap-1.5">
-                {([4, 10, 40, 100] as ObjectivePower[]).map((pow) => (
-                  <button
-                    key={pow}
-                    type="button"
-                    onClick={() => setObjective(pow)}
-                    className={`min-h-[40px] rounded-xl text-xs font-semibold tabular-nums ${
-                      objective === pow ? 'slate-btn-or' : 'slate-btn'
-                    }`}
-                  >
-                    {pow}×
-                  </button>
-                ))}
-              </div>
-            </div>
+            <div className="lab__frame">
+              <div id="lab-root" className="lab" style={{ height: 'auto', minHeight: 600 }}>
+                {/* Workbench Top Control Bar */}
+                <div className="lab-bar">
+                  <div className="lab-bar-l">
+                    <div className="lab-title">
+                      <b>{activeSlide.title}</b>
+                      <span>
+                        {activeSlide.subtitle} · {activeSlide.stain}
+                      </span>
+                    </div>
+                  </div>
 
-            <div className="space-y-3 border-t border-[var(--line)] pt-3">
-              <div>
-                <div className="mb-1 flex justify-between text-xs font-medium text-[var(--ink)]">
-                  <span>Coarse Focus</span>
-                  <span className="font-mono tabular-nums">{coarseFocus}%</span>
-                </div>
-                <input
-                  type="range"
-                  min={15}
-                  max={100}
-                  value={coarseFocus}
-                  onChange={(e) => setCoarseFocus(Number(e.target.value))}
-                  className="w-full accent-[#ff6b1a]"
-                />
-              </div>
+                  <div className="lab-bar-r">
+                    <div className="lab-seg" role="group" aria-label="Objective Lens">
+                      {([4, 10, 40, 100] as ObjectivePower[]).map((pow) => (
+                        <button
+                          key={pow}
+                          type="button"
+                          onClick={() => setObjective(pow)}
+                          className={`lab-tool-btn tabular-nums ${objective === pow ? 'is-on' : ''}`}
+                        >
+                          {pow}×
+                        </button>
+                      ))}
+                    </div>
 
-              <div>
-                <div className="mb-1 flex justify-between text-xs font-medium text-[var(--ink)]">
-                  <span>Fine Focus</span>
-                  <span className="font-mono tabular-nums">{fineFocus}%</span>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={100}
-                  value={fineFocus}
-                  onChange={(e) => setFineFocus(Number(e.target.value))}
-                  className="w-full accent-[#ff6b1a]"
-                />
-              </div>
-
-              <div>
-                <div className="mb-1 flex justify-between text-xs font-medium text-[var(--ink)]">
-                  <span>Iris Diaphragm Light</span>
-                  <span className="font-mono tabular-nums">{diaphragm}%</span>
-                </div>
-                <input
-                  type="range"
-                  min={10}
-                  max={100}
-                  value={diaphragm}
-                  onChange={(e) => setDiaphragm(Number(e.target.value))}
-                  className="w-full accent-[#ff6b1a]"
-                />
-              </div>
-
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCoarseFocus(targetCoarse);
-                    setFineFocus(50);
-                    onToast('Focused crisp plane');
-                  }}
-                  className="slate-btn flex min-h-[38px] items-center gap-1.5 rounded-xl px-3 text-xs font-semibold"
-                >
-                  <Eye className="h-3.5 w-3.5 text-[var(--or)]" />
-                  Auto Focus
-                </button>
-                {(slideId === 'elodea' || slideId === 'bacteria') && (
-                  <button
-                    type="button"
-                    onClick={() => setStreamPlaying((v) => !v)}
-                    className="slate-btn flex min-h-[38px] items-center gap-1.5 rounded-xl px-3 text-xs font-semibold"
-                  >
-                    {streamPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
-                    {streamPlaying ? 'Pause Streaming' : 'Play Motion'}
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {slideId === 'mitosis' && (
-              <div className="border-t border-[var(--line)] pt-3">
-                <div className="mb-2 text-xs font-semibold text-[var(--mute)]">Mitosis Stage</div>
-                <div className="flex flex-wrap gap-1.5">
-                  {MITOSIS_STAGES.map((st, idx) => (
                     <button
-                      key={st.id}
                       type="button"
-                      onClick={() => setMitosisIdx(idx)}
-                      className={`min-h-[36px] rounded-xl px-2.5 text-xs font-semibold ${
-                        mitosisIdx === idx ? 'slate-btn-or' : 'slate-btn'
+                      onClick={() => {
+                        setCoarseFocus(targetCoarse);
+                        setFineFocus(50);
+                        onToast('Focused crisp plane');
+                      }}
+                      className="lab-btn lab-primary flex items-center gap-1.5"
+                    >
+                      <Eye className="ico" />
+                      Auto Focus
+                    </button>
+
+                    {(slideId === 'elodea' || slideId === 'bacteria') && (
+                      <button
+                        type="button"
+                        onClick={() => setStreamPlaying((v) => !v)}
+                        className={`lab-btn flex items-center gap-1.5 ${streamPlaying ? 'is-on' : ''}`}
+                      >
+                        {streamPlaying ? <Pause className="ico" /> : <Play className="ico" />}
+                        {streamPlaying ? 'Pause' : 'Play'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Workbench 3-Column Body */}
+                <div className="lab-main">
+                  {/* Left Palette: Prepared Slides & Optical Sliders */}
+                  <aside className="lab-palette">
+                    <h4>Prepared Slides (06)</h4>
+                    {SLIDES.map((s) => {
+                      const active = slideId === s.id;
+                      return (
+                        <button
+                          key={s.id}
+                          type="button"
+                          onClick={() => {
+                            setSlideId(s.id);
+                            setSelectedOrganelle(s.organelles[0] || null);
+                          }}
+                          className="lab-part"
+                          style={
+                            active
+                              ? {
+                                  borderColor: 'var(--accent)',
+                                  background: 'var(--accent-soft)',
+                                }
+                              : undefined
+                          }
+                        >
+                          <i style={{ ['--c' as string]: s.swatchHex }} />
+                          <span>
+                            <b>{s.title}</b>
+                            <small>{s.scale100xUm} µm base</small>
+                          </span>
+                        </button>
+                      );
+                    })}
+
+                    <h4>Optical Knobs</h4>
+                    <div className="note space-y-2.5">
+                      <label className="hw-slider">
+                        <span>
+                          <span>Coarse Focus</span>
+                          <em className="tabular-nums">{coarseFocus}%</em>
+                        </span>
+                        <input
+                          type="range"
+                          min={15}
+                          max={100}
+                          value={coarseFocus}
+                          onChange={(e) => setCoarseFocus(Number(e.target.value))}
+                        />
+                      </label>
+
+                      <label className="hw-slider">
+                        <span>
+                          <span>Fine Focus</span>
+                          <em className="tabular-nums">{fineFocus}%</em>
+                        </span>
+                        <input
+                          type="range"
+                          min={0}
+                          max={100}
+                          value={fineFocus}
+                          onChange={(e) => setFineFocus(Number(e.target.value))}
+                        />
+                      </label>
+
+                      <label className="hw-slider">
+                        <span>
+                          <span>Iris Diaphragm</span>
+                          <em className="tabular-nums">{diaphragm}%</em>
+                        </span>
+                        <input
+                          type="range"
+                          min={10}
+                          max={100}
+                          value={diaphragm}
+                          onChange={(e) => setDiaphragm(Number(e.target.value))}
+                        />
+                      </label>
+                    </div>
+
+                    {slideId === 'stomata' && (
+                      <>
+                        <h4>Stomatal Aperture</h4>
+                        <div className="note space-y-1.5">
+                          <label className="hw-slider">
+                            <span>
+                              <span>Guard Cell Turgor</span>
+                              <em className="tabular-nums">{turgorPct}%</em>
+                            </span>
+                            <input
+                              type="range"
+                              min={0}
+                              max={100}
+                              value={turgorPct}
+                              onChange={(e) => setTurgorPct(Number(e.target.value))}
+                            />
+                          </label>
+                          <p>
+                            {turgorPct > 55
+                              ? 'Stoma OPEN: K+ influx drives endosmosis.'
+                              : turgorPct < 25
+                              ? 'Stoma CLOSED: Turgor loss seals pore.'
+                              : 'Partial aperture transition.'}
+                          </p>
+                        </div>
+                      </>
+                    )}
+                  </aside>
+
+                  {/* Center Optical Stage */}
+                  <div className="lab-stage flex flex-col items-center justify-center p-4" style={{ minHeight: 440 }}>
+                    <div
+                      className={`lab-hint ${focusErrorPx >= 0.8 ? 'warn' : ''}`}
+                      style={{ position: 'relative', top: 0, left: 0, transform: 'none', marginBottom: 12 }}
+                    >
+                      {objective * 10}× Total Magnification · Scale ≈ {scaleUm} µm ·{' '}
+                      {focusErrorPx < 0.8 ? 'Sharp Focus Locked' : 'Tune Focus Knobs'}
+                    </div>
+
+                    <div className="w-full max-w-[460px] overflow-hidden rounded-2xl border border-[var(--line-2)] shadow-lg">
+                      <canvas
+                        ref={scopeCanvasRef}
+                        onPointerDown={handleCanvasTap}
+                        className="block h-[350px] w-full cursor-crosshair sm:h-[395px]"
+                      />
+                    </div>
+
+                    {slideId === 'mitosis' && (
+                      <div className="mt-3 flex flex-wrap items-center justify-center gap-1.5">
+                        {MITOSIS_STAGES.map((st, idx) => (
+                          <button
+                            key={st.id}
+                            type="button"
+                            onClick={() => setMitosisIdx(idx)}
+                            className={`btn btn--sm ${
+                              mitosisIdx === idx ? 'btn--accent' : 'btn--ghost'
+                            }`}
+                          >
+                            {st.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Right Inspector Drawer */}
+                  <aside className="lab-side">
+                    <div className="lab-tabs" role="tablist">
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={scopeSideTab === 'organelles'}
+                        onClick={() => setScopeSideTab('organelles')}
+                        className={scopeSideTab === 'organelles' ? 'on' : ''}
+                      >
+                        Organelles ({activeSlide.organelles.length})
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={scopeSideTab === 'notes'}
+                        onClick={() => setScopeSideTab('notes')}
+                        className={scopeSideTab === 'notes' ? 'on' : ''}
+                      >
+                        Specimen Spec
+                      </button>
+                    </div>
+
+                    <div className="lab-pane">
+                      {scopeSideTab === 'organelles' ? (
+                        <>
+                          <p className="lab-goal">{activeSlide.title}</p>
+                          <p className="lab-intro">
+                            Tap any marker inside the circular eyepiece or pick an organelle chip below.
+                          </p>
+
+                          <div className="lab-drive">
+                            <small>Pinned Structures</small>
+                            {activeSlide.organelles.map((org) => (
+                              <button
+                                key={org.id}
+                                type="button"
+                                onClick={() => setSelectedOrganelle(org)}
+                                className={selectedOrganelle?.id === org.id ? 'on' : ''}
+                              >
+                                {org.name}
+                              </button>
+                            ))}
+                          </div>
+
+                          {selectedOrganelle ? (
+                            <div className="lab-pin space-y-2.5">
+                              <div>
+                                <b>{selectedOrganelle.name}</b>
+                                <span>{activeSlide.subtitle.split('·')[0].trim()}</span>
+                              </div>
+                              <p>{selectedOrganelle.role}</p>
+                              <div className="lab-erc warn" style={{ marginBottom: 0 }}>
+                                <strong>Exam Key:</strong> {selectedOrganelle.examFact}
+                              </div>
+                            </div>
+                          ) : (
+                            <p className="lab-muted mt-3">
+                              Select any organelle above to view function and exam notes.
+                            </p>
+                          )}
+
+                          {slideId === 'mitosis' && (
+                            <div className="lab-erc ok mt-3">
+                              <strong>{MITOSIS_STAGES[mitosisIdx].label}:</strong>{' '}
+                              {MITOSIS_STAGES[mitosisIdx].note}
+                            </div>
+                          )}
+                        </>
+                      ) : (
+                        <>
+                          <h6>Optical Calibration</h6>
+                          <dl className="specs">
+                            <div className="specs__row">
+                              <dt>Total Power</dt>
+                              <dd className="tabular-nums">{objective * 10}× (10× × {objective}×)</dd>
+                            </div>
+                            <div className="specs__row">
+                              <dt>Scale Bar</dt>
+                              <dd className="tabular-nums">≈ {scaleUm} µm across field</dd>
+                            </div>
+                            <div className="specs__row">
+                              <dt>Staining</dt>
+                              <dd>{activeSlide.stain}</dd>
+                            </div>
+                            <div className="specs__row">
+                              <dt>Plane Target</dt>
+                              <dd className="tabular-nums">Coarse {targetCoarse}% · Fine 50%</dd>
+                            </div>
+                          </dl>
+
+                          <h6>Microscopy Checklist</h6>
+                          <ul className="lab-learn">
+                            <li>Scan lowest 40× total magnification before shifting to 400×/1000×.</li>
+                            <li>Never rack coarse knob upward blindly under 100× oil immersion.</li>
+                            <li>Balance iris diaphragm contrast rather than over-exposing unstained cells.</li>
+                          </ul>
+                        </>
+                      )}
+                    </div>
+                  </aside>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* MODULE 2: PHOTOSYNTHESIS — Robotics Lab Workbench + KPI Tiles */}
+      {module === 'photosynthesis' && (
+        <section className="labsec rl-page">
+          <div className="wrap wrap--page">
+            <header className="sec-head">
+              <p className="kicker">
+                <span className="kicker__n">03</span>Plant Physiology · Hydrilla Oxygen Assay
+              </p>
+              <h2>Photosynthesis &amp; limiting factors</h2>
+              <p className="lead">
+                Adjust irradiance intensity, dissolved bicarbonate CO₂, temperature, and spectral wavelength filter to test Blackman’s Law of Limiting Factors.
+              </p>
+            </header>
+
+            <div className="lab__frame">
+              <div id="lab-root" className="lab" style={{ height: 'auto', minHeight: 540 }}>
+                <div className="lab-bar">
+                  <div className="lab-bar-l">
+                    <div className="lab-title">
+                      <b>Hydrilla Funnel Rig</b>
+                      <span>6CO₂ + 6H₂O → C₆H₁₂O₆ + 6O₂</span>
+                    </div>
+                  </div>
+                  <div className="lab-bar-r">
+                    <div className="lab-seg" role="group" aria-label="Wavelength filter">
+                      {[
+                        { id: 'white' as const, label: 'White' },
+                        { id: 'red' as const, label: 'Red 660' },
+                        { id: 'blue' as const, label: 'Blue 450' },
+                        { id: 'green' as const, label: 'Green 530' },
+                      ].map((wOpt) => (
+                        <button
+                          key={wOpt.id}
+                          type="button"
+                          onClick={() => setWavelength(wOpt.id)}
+                          className={`lab-tool-btn ${wavelength === wOpt.id ? 'is-on' : ''}`}
+                        >
+                          {wOpt.label}
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setPhotoPlaying((v) => !v)}
+                      className={`lab-btn lab-primary flex items-center gap-1.5 ${
+                        photoPlaying ? 'is-stop' : ''
                       }`}
                     >
-                      {st.label}
+                      {photoPlaying ? <Pause className="ico" /> : <Play className="ico" />}
+                      {photoPlaying ? 'Pause Lamp' : 'Run Assay'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLightPct(75);
+                        setCo2Level(0.06);
+                        setTempC(28);
+                        setWavelength('white');
+                      }}
+                      className="lab-btn flex items-center gap-1.5"
+                    >
+                      <RotateCcw className="ico" />
+                      Reset
+                    </button>
+                  </div>
+                </div>
+
+                <div className="lab-main">
+                  {/* Controls */}
+                  <aside className="lab-palette">
+                    <h4>Abiotic Inputs</h4>
+                    <div className="note space-y-3">
+                      <label className="hw-slider">
+                        <span>
+                          <span>Light Intensity</span>
+                          <em className="tabular-nums">{lightPct}%</em>
+                        </span>
+                        <input
+                          type="range"
+                          min={0}
+                          max={100}
+                          value={lightPct}
+                          onChange={(e) => setLightPct(Number(e.target.value))}
+                        />
+                      </label>
+
+                      <label className="hw-slider">
+                        <span>
+                          <span>Dissolved CO₂</span>
+                          <em className="tabular-nums">{co2Level.toFixed(2)}%</em>
+                        </span>
+                        <input
+                          type="range"
+                          min={0}
+                          max={0.1}
+                          step={0.01}
+                          value={co2Level}
+                          onChange={(e) => setCo2Level(Number(e.target.value))}
+                        />
+                      </label>
+
+                      <label className="hw-slider">
+                        <span>
+                          <span>Bath Temp</span>
+                          <em className="tabular-nums">{tempC} °C</em>
+                        </span>
+                        <input
+                          type="range"
+                          min={5}
+                          max={50}
+                          value={tempC}
+                          onChange={(e) => setTempC(Number(e.target.value))}
+                        />
+                      </label>
+                    </div>
+
+                    <h4>Spectral Absorption</h4>
+                    <div className="note">
+                      <p>
+                        Chlorophyll a &amp; b strongly absorb <strong>blue (~450 nm)</strong> and{' '}
+                        <strong>red (~660 nm)</strong> light while reflecting green photons.
+                      </p>
+                    </div>
+                  </aside>
+
+                  {/* Center Rig Stage */}
+                  <div className="lab-stage flex flex-col items-center justify-center p-6" style={{ minHeight: 420 }}>
+                    <div
+                      className="lab-hint"
+                      style={{ position: 'relative', top: 0, left: 0, transform: 'none', marginBottom: 12 }}
+                    >
+                      Spectrum: {wavelength.toUpperCase()} · {photoStats.bubblesPerMin} O₂ bubbles/min
+                    </div>
+                    <svg viewBox="0 0 260 230" className="mx-auto h-64 w-full max-w-[300px]">
+                      <rect
+                        x="45"
+                        y="35"
+                        width="170"
+                        height="170"
+                        rx="10"
+                        fill="rgba(255,255,255,0.6)"
+                        stroke="var(--ink-dim)"
+                        strokeWidth="2.8"
+                      />
+                      <rect
+                        x="48"
+                        y="62"
+                        width="164"
+                        height="140"
+                        fill={
+                          wavelength === 'red'
+                            ? 'rgba(239,68,68,0.16)'
+                            : wavelength === 'blue'
+                            ? 'rgba(59,130,246,0.18)'
+                            : wavelength === 'green'
+                            ? 'rgba(34,197,94,0.18)'
+                            : 'rgba(186,230,253,0.42)'
+                        }
+                      />
+                      <polygon
+                        points="85,180 175,180 142,108 118,108"
+                        fill="rgba(255,255,255,0.52)"
+                        stroke="var(--ink-dim)"
+                        strokeWidth="2"
+                      />
+                      <rect
+                        x="118"
+                        y="22"
+                        width="24"
+                        height="86"
+                        rx="10"
+                        fill="rgba(255,255,255,0.65)"
+                        stroke="var(--ink-dim)"
+                        strokeWidth="2"
+                      />
+                      <path
+                        d="M112,175 Q122,145 129,122 M148,175 Q138,148 131,125 M130,175 L130,118"
+                        stroke="#15803d"
+                        strokeWidth="4"
+                        fill="none"
+                        strokeLinecap="round"
+                      />
+                      {photoStats.bubblesPerMin > 0 &&
+                        Array.from({
+                          length: Math.max(1, Math.min(8, Math.ceil(photoStats.bubblesPerMin / 9))),
+                        }).map((_, idx) => {
+                          const progress = ((photoTick + idx * 9) % 50) / 50;
+                          const by = 114 - progress * 82;
+                          const bx = 127 + ((idx % 3) - 1) * 4;
+                          return (
+                            <circle
+                              key={idx}
+                              cx={bx}
+                              cy={by}
+                              r={3.2}
+                              fill="#ffffff"
+                              stroke="#ff6b1a"
+                              strokeWidth="1.5"
+                            />
+                          );
+                        })}
+                    </svg>
+                  </div>
+
+                  {/* Right Telemetry Pane */}
+                  <aside className="lab-side">
+                    <div className="lab-tabs">
+                      <button type="button" className="on">
+                        Telemetry &amp; Rate
+                      </button>
+                    </div>
+                    <div className="lab-pane space-y-4">
+                      <dl className="tiles">
+                        <div className="tile">
+                          <dt>O₂ Evolution</dt>
+                          <dd>{photoStats.bubblesPerMin} /min</dd>
+                        </div>
+                        <div className="tile">
+                          <dt>Efficiency</dt>
+                          <dd>{Math.round(photoStats.rateNorm * 100)}%</dd>
+                        </div>
+                      </dl>
+
+                      <div>
+                        <h6>Active Limiting Factor</h6>
+                        <div className="lab-erc warn">{photoStats.limiting}</div>
+                      </div>
+
+                      <div>
+                        <h6>Overall Reaction</h6>
+                        <pre className="lab-code">
+                          {`6 CO₂ + 6 H₂O\n  ──(hν + Chl)──▶\nC₆H₁₂O₆ + 6 O₂ ↑`}
+                        </pre>
+                      </div>
+                    </div>
+                  </aside>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* MODULE 3: OSMOSIS & CELL TONICITY — Robotics Lab Lesson / Block Style */}
+      {module === 'osmosis' && (
+        <section className="lesson rl-page">
+          <div className="wrap wrap--page">
+            <header className="sec-head lesson__head">
+              <div>
+                <p className="kicker">
+                  <span className="kicker__n">04</span>Membrane Transport · Water Potential
+                </p>
+                <h2>Osmosis &amp; cellular tonicity</h2>
+                <p className="lead">
+                  Compare walled plant cells against fragile animal red blood cells across hypotonic, isotonic, and hypertonic sucrose solutions.
+                </p>
+              </div>
+              <div className="lesson__actions">
+                <div className="seg" role="group" aria-label="Tonicity presets">
+                  {[
+                    { label: '0.0 M Hypotonic', val: 0 },
+                    { label: '0.3 M Isotonic', val: 0.3 },
+                    { label: '0.8 M Hypertonic', val: 0.8 },
+                  ].map((p) => (
+                    <button
+                      key={p.label}
+                      type="button"
+                      onClick={() => setMolarity(p.val)}
+                      aria-pressed={Math.abs(molarity - p.val) < 0.03}
+                      className="seg__btn"
+                    >
+                      {p.label}
                     </button>
                   ))}
                 </div>
-                <p className="mt-2 text-xs text-[var(--mute)]">{MITOSIS_STAGES[mitosisIdx].note}</p>
               </div>
-            )}
+            </header>
 
-            {slideId === 'stomata' && (
-              <div className="border-t border-[var(--line)] pt-3">
-                <div className="mb-1 flex justify-between text-xs font-medium text-[var(--ink)]">
-                  <span>Guard Cell Turgor Pressure</span>
-                  <span className="font-mono tabular-nums">{turgorPct}%</span>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={100}
-                  value={turgorPct}
-                  onChange={(e) => setTurgorPct(Number(e.target.value))}
-                  className="w-full accent-[#ff6b1a]"
-                />
-                <p className="mt-1 text-xs text-[var(--mute)]">
-                  {turgorPct > 55
-                    ? 'Stoma OPEN: Potassium influx & water entry swell guard cells.'
-                    : turgorPct < 25
-                    ? 'Stoma CLOSED: Water leaves guard cells to conserve moisture.'
-                    : 'Stoma PARTIAL: Transitioning aperture equilibrium.'}
-                </p>
-              </div>
-            )}
-          </div>
-
-          {/* Right Live Eyepiece + Organelle Inspector */}
-          <div className="space-y-4 lg:col-span-7">
-            <div className="slate-card overflow-hidden p-3">
-              <canvas
-                ref={scopeCanvasRef}
-                onPointerDown={handleCanvasTap}
-                className="block h-[340px] w-full cursor-crosshair rounded-xl sm:h-[380px]"
-              />
-              <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-[var(--mute)]">
-                <span>
-                  {activeSlide.subtitle} · {activeSlide.stain}
-                </span>
-                <span>Tap any pin inside the lens to inspect organelle</span>
-              </div>
-            </div>
-
-            <div className="slate-card space-y-3 p-4">
-              <div className="flex flex-wrap gap-1.5">
-                {activeSlide.organelles.map((org) => (
-                  <button
-                    key={org.id}
-                    type="button"
-                    onClick={() => setSelectedOrganelle(org)}
-                    className={`min-h-[36px] rounded-xl px-3 text-xs font-semibold ${
-                      selectedOrganelle?.id === org.id ? 'slate-btn-inv' : 'slate-btn'
-                    }`}
-                  >
-                    {org.name}
-                  </button>
-                ))}
-              </div>
-              {selectedOrganelle ? (
-                <div className="slate-subcard space-y-1.5 p-3.5">
-                  <div className="text-sm font-bold text-[var(--ink)]">{selectedOrganelle.name}</div>
-                  <p className="text-xs leading-relaxed text-[var(--ink)]">{selectedOrganelle.role}</p>
-                  <p className="text-xs font-medium text-[var(--or)]">
-                    Exam Key: {selectedOrganelle.examFact}
-                  </p>
-                </div>
-              ) : (
-                <p className="text-xs text-[var(--mute)]">
-                  Select an organelle tag above or tap directly on the black/orange dot markers inside the microscope viewport.
-                </p>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* MODULE 2: PHOTOSYNTHESIS BENCH */}
-      {module === 'photosynthesis' && (
-        <div className="grid gap-4 lg:grid-cols-12">
-          <div className="slate-card space-y-4 p-4 lg:col-span-5">
-            <h3 className="text-sm font-bold text-[var(--ink)]">Abiotic Parameters</h3>
-
-            <div>
-              <div className="mb-1 flex justify-between text-xs font-medium">
-                <span>Lamp Light Intensity</span>
-                <span className="font-mono tabular-nums">{lightPct}%</span>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={100}
-                value={lightPct}
-                onChange={(e) => setLightPct(Number(e.target.value))}
-                className="w-full accent-[#ff6b1a]"
-              />
-            </div>
-
-            <div>
-              <div className="mb-1 flex justify-between text-xs font-medium">
-                <span>Dissolved CO₂ (NaHCO₃)</span>
-                <span className="font-mono tabular-nums">{co2Level.toFixed(2)}%</span>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={0.1}
-                step={0.01}
-                value={co2Level}
-                onChange={(e) => setCo2Level(Number(e.target.value))}
-                className="w-full accent-[#ff6b1a]"
-              />
-            </div>
-
-            <div>
-              <div className="mb-1 flex justify-between text-xs font-medium">
-                <span>Water Bath Temperature</span>
-                <span className="font-mono tabular-nums">{tempC}°C</span>
-              </div>
-              <input
-                type="range"
-                min={5}
-                max={50}
-                value={tempC}
-                onChange={(e) => setTempC(Number(e.target.value))}
-                className="w-full accent-[#ff6b1a]"
-              />
-            </div>
-
-            <div>
-              <div className="mb-2 text-xs font-semibold text-[var(--mute)]">Light Wavelength Filter</div>
-              <div className="grid grid-cols-2 gap-1.5">
-                {[
-                  { id: 'white' as const, label: 'White Full Spectrum' },
-                  { id: 'red' as const, label: 'Red (660 nm)' },
-                  { id: 'blue' as const, label: 'Blue (450 nm)' },
-                  { id: 'green' as const, label: 'Green (530 nm)' },
-                ].map((wOpt) => (
-                  <button
-                    key={wOpt.id}
-                    type="button"
-                    onClick={() => setWavelength(wOpt.id)}
-                    className={`min-h-[38px] rounded-xl px-2.5 text-xs font-semibold ${
-                      wavelength === wOpt.id ? 'slate-btn-or' : 'slate-btn'
-                    }`}
-                  >
-                    {wOpt.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="flex gap-2 border-t border-[var(--line)] pt-3">
-              <button
-                type="button"
-                onClick={() => setPhotoPlaying((v) => !v)}
-                className="slate-btn-inv flex min-h-[40px] items-center gap-1.5 rounded-xl px-4 text-xs font-semibold"
-              >
-                {photoPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
-                {photoPlaying ? 'Pause Lamp' : 'Run Experiment'}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setLightPct(75);
-                  setCo2Level(0.06);
-                  setTempC(28);
-                  setWavelength('white');
-                }}
-                className="slate-btn flex min-h-[40px] items-center gap-1.5 rounded-xl px-3 text-xs font-semibold"
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-                Reset Optimal
-              </button>
-            </div>
-          </div>
-
-          <div className="space-y-4 lg:col-span-7">
-            <div className="chem-stage p-5">
-              <div className="grid items-center gap-4 sm:grid-cols-2">
-                {/* Hydrilla Beaker & Bubble SVG */}
-                <svg viewBox="0 0 260 230" className="mx-auto h-56 w-full max-w-[260px]">
-                  {/* Beaker glass */}
-                  <rect
-                    x="45"
-                    y="35"
-                    width="170"
-                    height="170"
-                    rx="10"
-                    fill="rgba(255,255,255,0.45)"
-                    stroke="#47505e"
-                    strokeWidth="3"
-                  />
-                  {/* Water fill tinted gently by wavelength */}
-                  <rect
-                    x="48"
-                    y="62"
-                    width="164"
-                    height="140"
-                    fill={
-                      wavelength === 'red'
-                        ? 'rgba(239,68,68,0.16)'
-                        : wavelength === 'blue'
-                        ? 'rgba(59,130,246,0.18)'
-                        : wavelength === 'green'
-                        ? 'rgba(34,197,94,0.18)'
-                        : 'rgba(186,230,253,0.38)'
-                    }
-                  />
-                  {/* Inverted funnel + test tube */}
-                  <polygon
-                    points="85,180 175,180 142,108 118,108"
-                    fill="rgba(255,255,255,0.45)"
-                    stroke="#47505e"
-                    strokeWidth="2"
-                  />
-                  <rect
-                    x="118"
-                    y="22"
-                    width="24"
-                    height="86"
-                    rx="10"
-                    fill="rgba(255,255,255,0.55)"
-                    stroke="#47505e"
-                    strokeWidth="2"
-                  />
-                  {/* Hydrilla sprigs */}
-                  <path
-                    d="M112,175 Q122,145 129,122 M148,175 Q138,148 131,125 M130,175 L130,118"
-                    stroke="#15803d"
-                    strokeWidth="4"
-                    fill="none"
-                    strokeLinecap="round"
-                  />
-                  {/* Rising O2 Bubbles */}
-                  {photoStats.bubblesPerMin > 0 &&
-                    Array.from({
-                      length: Math.max(1, Math.min(8, Math.ceil(photoStats.bubblesPerMin / 9))),
-                    }).map((_, idx) => {
-                      const progress = ((photoTick + idx * 9) % 50) / 50;
-                      const by = 114 - progress * 82;
-                      const bx = 127 + (idx % 3 - 1) * 4;
-                      return (
-                        <circle
-                          key={idx}
-                          cx={bx}
-                          cy={by}
-                          r={3.2}
-                          fill="#ffffff"
-                          stroke="#ff6b1a"
-                          strokeWidth="1.4"
-                        />
-                      );
-                    })}
-                </svg>
-
-                {/* Live Telemetry Readout */}
-                <div className="space-y-3">
-                  <div className="chem-lcd p-4">
-                    <div className="text-[11px] font-mono uppercase tracking-wider text-zinc-400">
-                      O₂ Gas Evolution Rate
-                    </div>
-                    <div className="mt-1 font-mono text-3xl font-bold text-white tabular-nums">
-                      {photoStats.bubblesPerMin}{' '}
-                      <span className="text-xs font-normal text-zinc-400">bubbles/min</span>
-                    </div>
-                  </div>
-                  <div className="slate-subcard p-3.5">
-                    <div className="text-[11px] font-semibold text-[var(--mute)]">
-                      Active Limiting Factor (Blackman’s Law)
-                    </div>
-                    <div className="mt-1 flex items-center gap-1.5 text-sm font-bold text-[var(--or)]">
-                      <Activity className="h-4 w-4 shrink-0" />
-                      {photoStats.limiting}
-                    </div>
-                  </div>
-                  <p className="font-mono text-[11px] text-[var(--mute)]">
-                    6CO₂ + 6H₂O → C₆H₁₂O₆ + 6O₂ (Chlorophyll + Light)
-                  </p>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* MODULE 3: OSMOSIS & CELL TONICITY */}
-      {module === 'osmosis' && (
-        <div className="slate-card space-y-5 p-5">
-          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--line)] pb-4">
-            <div className="min-w-[260px] flex-1">
-              <div className="mb-1 flex justify-between text-sm font-semibold">
+            <div className="frost mb-6 p-5">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-sm font-semibold">
                 <span>External Sucrose Solution Concentration</span>
-                <span className="font-mono text-[var(--or)] tabular-nums">
+                <span className="font-mono font-bold text-[var(--accent-ink)] tabular-nums">
                   {molarity.toFixed(2)} M · {osmosisStats.tonicity}
                 </span>
               </div>
@@ -1467,254 +1629,273 @@ export const BiologyLabScreen: React.FC<{
                 step={0.05}
                 value={molarity}
                 onChange={(e) => setMolarity(Number(e.target.value))}
-                className="w-full accent-[#ff6b1a]"
+                className="w-full"
               />
-              <div className="mt-1 flex justify-between font-mono text-[11px] text-[var(--mute)]">
+              <div className="flex justify-between font-mono text-[11px] text-[var(--muted)]">
                 <span>0.00 M (Distilled Water)</span>
                 <span>0.30 M (Isotonic)</span>
                 <span>1.00 M (Hypertonic Syrup)</span>
               </div>
             </div>
 
-            <div className="flex flex-wrap gap-2">
-              {[
-                { label: '0.0 M Hypotonic', val: 0 },
-                { label: '0.3 M Isotonic', val: 0.3 },
-                { label: '0.8 M Hypertonic', val: 0.8 },
-              ].map((p) => (
-                <button
-                  key={p.label}
-                  type="button"
-                  onClick={() => setMolarity(p.val)}
-                  className={`min-h-[38px] rounded-xl px-3 text-xs font-semibold ${
-                    Math.abs(molarity - p.val) < 0.03 ? 'slate-btn-or' : 'slate-btn'
-                  }`}
-                >
-                  {p.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="grid gap-4 md:grid-cols-2">
-            {/* Plant Cell Comparison */}
-            <div className="slate-subcard flex flex-col items-center p-4 text-center">
-              <div className="text-sm font-bold text-[var(--ink)]">
-                Plant Cell: {osmosisStats.plantState}
+            <div className="duo mb-6">
+              <div className="frost flex flex-col items-center p-5 text-center">
+                <p className="kicker mb-1">With Cellulose Wall</p>
+                <h3 className="font-[var(--serif)] text-xl font-semibold">
+                  Plant Cell: {osmosisStats.plantState}
+                </h3>
+                <svg viewBox="0 0 220 150" className="my-3 h-40 w-full max-w-[240px]">
+                  <rect
+                    x="25"
+                    y="20"
+                    width="170"
+                    height="110"
+                    rx="12"
+                    fill="#dcfce7"
+                    stroke="#166534"
+                    strokeWidth="6"
+                  />
+                  <rect
+                    x={25 + Math.max(4, (molarity - 0.3) * 44)}
+                    y={20 + Math.max(4, (molarity - 0.3) * 32)}
+                    width={Math.max(55, 170 - Math.max(4, (molarity - 0.3) * 44) * 2)}
+                    height={Math.max(36, 110 - Math.max(4, (molarity - 0.3) * 32) * 2)}
+                    rx="16"
+                    fill="#86efac"
+                    stroke="#15803d"
+                    strokeWidth="2.5"
+                  />
+                  <ellipse
+                    cx="110"
+                    cy="75"
+                    rx={Math.max(18, 56 - molarity * 38)}
+                    ry={Math.max(12, 34 - molarity * 22)}
+                    fill="#bae6fd"
+                    stroke="#0284c7"
+                    strokeWidth="2"
+                  />
+                </svg>
+                <p className="text-xs leading-relaxed text-[var(--ink-dim)]">
+                  {molarity < 0.25
+                    ? 'Water enters vacuole by endosmosis; rigid cell wall exerts opposing Turgor Pressure preventing bursting.'
+                    : molarity <= 0.35
+                    ? 'Zero net water flow across tonoplast; plant cell is flaccid.'
+                    : 'Water exits by exosmosis; plasma membrane pulls away from cell wall (Plasmolysis).'}
+                </p>
               </div>
-              <svg viewBox="0 0 220 150" className="my-3 h-40 w-full max-w-[240px]">
-                {/* Rigid Cell Wall */}
-                <rect
-                  x="25"
-                  y="20"
-                  width="170"
-                  height="110"
-                  rx="12"
-                  fill="#dcfce7"
-                  stroke="#166534"
-                  strokeWidth="6"
-                />
-                {/* Plasma Membrane shrinks inward during hypertonic plasmolysis */}
-                <rect
-                  x={25 + Math.max(4, (molarity - 0.3) * 44)}
-                  y={20 + Math.max(4, (molarity - 0.3) * 32)}
-                  width={Math.max(55, 170 - Math.max(4, (molarity - 0.3) * 44) * 2)}
-                  height={Math.max(36, 110 - Math.max(4, (molarity - 0.3) * 32) * 2)}
-                  rx="16"
-                  fill="#86efac"
-                  stroke="#15803d"
-                  strokeWidth="2.5"
-                />
-                {/* Central Vacuole */}
-                <ellipse
-                  cx="110"
-                  cy="75"
-                  rx={Math.max(18, 56 - molarity * 38)}
-                  ry={Math.max(12, 34 - molarity * 22)}
-                  fill="#bae6fd"
-                  stroke="#0284c7"
-                  strokeWidth="2"
-                />
-              </svg>
-              <p className="text-xs text-[var(--mute)]">
-                {molarity < 0.25
-                  ? 'Water enters vacuole by endosmosis; cell wall exerts opposing Turgor Pressure preventing bursting.'
-                  : molarity <= 0.35
-                  ? 'Zero net water flow across tonoplast; plant cell is flaccid.'
-                  : 'Water exits by exosmosis; plasma membrane pulls away from cell wall (Plasmolysis).'}
-              </p>
-            </div>
 
-            {/* Animal RBC Comparison */}
-            <div className="slate-subcard flex flex-col items-center p-4 text-center">
-              <div className="text-sm font-bold text-[var(--ink)]">
-                Red Blood Cell: {osmosisStats.animalState}
-              </div>
-              <svg viewBox="0 0 220 150" className="my-3 h-40 w-full max-w-[240px]">
-                <circle
-                  cx="110"
-                  cy="75"
-                  r={molarity < 0.25 ? 52 : molarity <= 0.35 ? 42 : 28}
-                  fill="#f87171"
-                  stroke="#991b1b"
-                  strokeWidth={molarity < 0.18 ? 2 : 3}
-                  strokeDasharray={molarity < 0.18 ? '6 4' : undefined}
-                />
-                {molarity >= 0.2 && (
+              <div className="frost flex flex-col items-center p-5 text-center">
+                <p className="kicker mb-1">No Cell Wall</p>
+                <h3 className="font-[var(--serif)] text-xl font-semibold">
+                  Red Blood Cell: {osmosisStats.animalState}
+                </h3>
+                <svg viewBox="0 0 220 150" className="my-3 h-40 w-full max-w-[240px]">
                   <circle
                     cx="110"
                     cy="75"
-                    r={molarity <= 0.35 ? 16 : 9}
-                    fill="#fecaca"
-                    opacity="0.7"
+                    r={molarity < 0.25 ? 52 : molarity <= 0.35 ? 42 : 28}
+                    fill="#f87171"
+                    stroke="#991b1b"
+                    strokeWidth={molarity < 0.18 ? 2 : 3}
+                    strokeDasharray={molarity < 0.18 ? '6 4' : undefined}
                   />
-                )}
-              </svg>
-              <p className="text-xs text-[var(--mute)]">
-                {molarity < 0.18
-                  ? 'Without a cell wall, rapid water influx ruptures the fragile RBC membrane (Hemolysis).'
-                  : molarity <= 0.35
-                  ? 'Balanced 0.9% NaCl / 0.30 M saline preserves normal biconcave surface area.'
-                  : 'Water escapes outward leaving spiked shriveled edges (Crenation).'}
-              </p>
+                  {molarity >= 0.2 && (
+                    <circle
+                      cx="110"
+                      cy="75"
+                      r={molarity <= 0.35 ? 16 : 9}
+                      fill="#fecaca"
+                      opacity="0.7"
+                    />
+                  )}
+                </svg>
+                <p className="text-xs leading-relaxed text-[var(--ink-dim)]">
+                  {molarity < 0.18
+                    ? 'Without a cell wall, rapid water influx ruptures the fragile RBC membrane (Hemolysis).'
+                    : molarity <= 0.35
+                    ? 'Balanced 0.9% NaCl / 0.30 M saline preserves normal biconcave surface area.'
+                    : 'Water escapes outward leaving spiked shriveled edges (Crenation).'}
+                </p>
+              </div>
             </div>
-          </div>
 
-          <div className="chem-lcd grid grid-cols-3 gap-3 p-4 text-center font-mono">
-            <div>
-              <div className="text-[11px] text-zinc-400">External Ψs</div>
-              <div className="text-lg font-bold text-white tabular-nums">{osmosisStats.solutePotKpa} kPa</div>
-            </div>
-            <div>
-              <div className="text-[11px] text-zinc-400">Wall Turgor Ψp</div>
-              <div className="text-lg font-bold text-[#ff6b1a] tabular-nums">+{osmosisStats.turgorKpa} kPa</div>
-            </div>
-            <div>
-              <div className="text-[11px] text-zinc-400">Net Water Potential Ψw</div>
-              <div className="text-lg font-bold text-white tabular-nums">{osmosisStats.waterPotKpa} kPa</div>
-            </div>
+            <dl className="tiles">
+              <div className="tile">
+                <dt>External Solute Ψs</dt>
+                <dd>{osmosisStats.solutePotKpa} kPa</dd>
+              </div>
+              <div className="tile">
+                <dt>Wall Turgor Ψp</dt>
+                <dd style={{ color: 'var(--accent)' }}>+{osmosisStats.turgorKpa} kPa</dd>
+              </div>
+              <div className="tile">
+                <dt>Net Water Potential Ψw</dt>
+                <dd>{osmosisStats.waterPotKpa} kPa</dd>
+              </div>
+              <div className="tile">
+                <dt>Tonicity</dt>
+                <dd>{osmosisStats.tonicity}</dd>
+              </div>
+            </dl>
           </div>
-        </div>
+        </section>
       )}
 
-      {/* MODULE 4: GENETICS & DNA CODON LAB */}
+      {/* MODULE 4: GENETICS & DNA — Robotics Lab Block / Table / Code Reader Layout */}
       {module === 'genetics' && (
-        <div className="grid gap-4 lg:grid-cols-12">
-          {/* Punnett Square */}
-          <div className="slate-card space-y-4 p-4 lg:col-span-5">
-            <div>
-              <h3 className="text-sm font-bold text-[var(--ink)]">Mendelian Monohybrid Punnett Square</h3>
-              <p className="text-xs text-[var(--mute)]">T = Tall Dominant · t = Dwarf Recessive</p>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 text-xs font-semibold">
-                <span>Parent 1:</span>
-                {(['TT', 'Tt', 'tt'] as const).map((g) => (
-                  <button
-                    key={g}
-                    type="button"
-                    onClick={() => setP1([g[0], g[1]])}
-                    className={`min-h-[34px] rounded-lg px-2.5 font-mono ${
-                      p1.join('') === g ? 'slate-btn-or' : 'slate-btn'
-                    }`}
-                  >
-                    {g}
-                  </button>
-                ))}
-              </div>
-              <div className="flex items-center gap-1.5 text-xs font-semibold">
-                <span>Parent 2:</span>
-                {(['TT', 'Tt', 'tt'] as const).map((g) => (
-                  <button
-                    key={g}
-                    type="button"
-                    onClick={() => setP2([g[0], g[1]])}
-                    className={`min-h-[34px] rounded-lg px-2.5 font-mono ${
-                      p2.join('') === g ? 'slate-btn-or' : 'slate-btn'
-                    }`}
-                  >
-                    {g}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="grid grid-cols-3 gap-2 text-center font-mono text-sm">
-              <div className="flex items-center justify-center rounded-xl bg-[var(--card2)] p-2 text-xs text-[var(--mute)]">
-                P1 \ P2
-              </div>
-              <div className="rounded-xl bg-[var(--inv)] p-2.5 font-bold text-[var(--invt)]">{p2[0]}</div>
-              <div className="rounded-xl bg-[var(--inv)] p-2.5 font-bold text-[var(--invt)]">{p2[1]}</div>
-
-              <div className="rounded-xl bg-[var(--inv)] p-2.5 font-bold text-[var(--invt)]">{p1[0]}</div>
-              <div className="slate-subcard p-2.5 font-bold">{punnett.boxes[0]}</div>
-              <div className="slate-subcard p-2.5 font-bold">{punnett.boxes[1]}</div>
-
-              <div className="rounded-xl bg-[var(--inv)] p-2.5 font-bold text-[var(--invt)]">{p1[1]}</div>
-              <div className="slate-subcard p-2.5 font-bold">{punnett.boxes[2]}</div>
-              <div className="slate-subcard p-2.5 font-bold">{punnett.boxes[3]}</div>
-            </div>
-
-            <div className="slate-subcard space-y-1 p-3 text-xs tabular-nums">
-              <div>
-                <strong>Genotypic Ratio:</strong> TT ({punnett.counts.TT * 25}%) : Tt ({punnett.counts.Tt * 25}%) : tt ({punnett.counts.tt * 25}%)
-              </div>
-              <div className="text-[var(--or)] font-semibold">
-                <strong>Phenotypic Ratio:</strong> {punnett.tall} Tall : {punnett.dwarf} Dwarf
-              </div>
-            </div>
-          </div>
-
-          {/* DNA -> mRNA -> Amino Acid Bench */}
-          <div className="slate-card space-y-4 p-4 lg:col-span-7">
-            <div>
-              <h3 className="text-sm font-bold text-[var(--ink)]">Central Dogma: DNA → mRNA → Polypeptide</h3>
-              <p className="text-xs text-[var(--mute)]">
-                Enter template DNA (3′ → 5′) bases (A, T, G, C) or load a genetics case study.
+        <section className="lesson rl-page">
+          <div className="wrap wrap--page">
+            <header className="sec-head">
+              <p className="kicker">
+                <span className="kicker__n">05</span>Molecular Genetics · Inheritance &amp; Codons
               </p>
-            </div>
+              <h2>Punnett square &amp; central dogma studio</h2>
+              <p className="lead">
+                Simulate Mendelian monohybrid crosses and transcribe 3′ → 5′ DNA templates directly into mRNA codons and amino acid residues.
+              </p>
+            </header>
 
-            <div className="flex flex-wrap gap-1.5">
-              {DNA_PRESETS.map((pr) => (
-                <button
-                  key={pr.label}
-                  type="button"
-                  onClick={() => setDnaInput(pr.dna)}
-                  className="slate-btn min-h-[36px] rounded-xl px-3 text-xs font-semibold"
-                >
-                  {pr.label}
-                </button>
-              ))}
-            </div>
+            <div className="block">
+              <div className="block__side">
+                <h3>Mendelian Monohybrid Cross</h3>
+                <p>T = Tall Dominant allele · t = Dwarf Recessive allele.</p>
 
-            <input
-              type="text"
-              value={dnaInput}
-              onChange={(e) => setDnaInput(e.target.value)}
-              placeholder="e.g. TAC CTT GTA GAA"
-              className="slate-input w-full px-3.5 py-2.5 font-mono text-sm font-bold tracking-wider uppercase"
-            />
-
-            <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
-              {dnaResult.dnaTriplets.map((tri, idx) => {
-                const mrna = dnaResult.mrnaTriplets[idx];
-                const aa = dnaResult.aminoAcids[idx];
-                return (
-                  <div key={`${tri}-${idx}`} className="slate-subcard space-y-1 p-3 font-mono">
-                    <div className="text-[11px] text-[var(--mute)]">DNA: {tri}</div>
-                    <div className="text-sm font-bold text-[var(--ink)]">mRNA: {mrna}</div>
-                    <div className="text-xs font-bold text-[var(--or)]">{aa}</div>
+                <div className="mt-4 space-y-3">
+                  <div>
+                    <div className="kicker mb-1.5">Parent 1 Genotype</div>
+                    <div className="seg">
+                      {(['TT', 'Tt', 'tt'] as const).map((g) => (
+                        <button
+                          key={g}
+                          type="button"
+                          onClick={() => setP1([g[0], g[1]])}
+                          aria-pressed={p1.join('') === g}
+                          className="seg__btn font-mono"
+                        >
+                          {g}
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                );
-              })}
+                  <div>
+                    <div className="kicker mb-1.5">Parent 2 Genotype</div>
+                    <div className="seg">
+                      {(['TT', 'Tt', 'tt'] as const).map((g) => (
+                        <button
+                          key={g}
+                          type="button"
+                          onClick={() => setP2([g[0], g[1]])}
+                          aria-pressed={p2.join('') === g}
+                          className="seg__btn font-mono"
+                        >
+                          {g}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="space-y-4">
+                <div className="table-wrap">
+                  <table className="ctable text-center font-mono">
+                    <thead>
+                      <tr>
+                        <th>Gametes (P1 \ P2)</th>
+                        <th className="text-center">{p2[0]}</th>
+                        <th className="text-center">{p2[1]}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr>
+                        <th className="font-bold">{p1[0]}</th>
+                        <td className="font-bold text-base">{punnett.boxes[0]}</td>
+                        <td className="font-bold text-base">{punnett.boxes[1]}</td>
+                      </tr>
+                      <tr>
+                        <th className="font-bold">{p1[1]}</th>
+                        <td className="font-bold text-base">{punnett.boxes[2]}</td>
+                        <td className="font-bold text-base">{punnett.boxes[3]}</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+
+                <dl className="tiles">
+                  <div className="tile">
+                    <dt>Genotypic Ratio (TT : Tt : tt)</dt>
+                    <dd>
+                      {punnett.counts.TT * 25}% : {punnett.counts.Tt * 25}% : {punnett.counts.tt * 25}%
+                    </dd>
+                  </div>
+                  <div className="tile">
+                    <dt>Phenotypic Ratio</dt>
+                    <dd style={{ color: 'var(--accent)' }}>
+                      {punnett.tall} Tall : {punnett.dwarf} Dwarf
+                    </dd>
+                  </div>
+                </dl>
+              </div>
             </div>
 
-            <div className="slate-subcard p-3 text-xs text-[var(--mute)]">
-              Rule: In RNA transcription, Adenine (A) pairs with <strong>Uracil (U)</strong> instead of Thymine (T); Cytosine (C) pairs with Guanine (G).
+            <div className="block">
+              <div className="block__side">
+                <h3>DNA → mRNA → Polypeptide</h3>
+                <p>Enter a template strand (A, T, G, C) or load a clinical sequence preset.</p>
+                <div className="mt-4 flex flex-col gap-2">
+                  {DNA_PRESETS.map((pr) => (
+                    <button
+                      key={pr.label}
+                      type="button"
+                      onClick={() => setDnaInput(pr.dna)}
+                      className="btn btn--sm justify-start"
+                    >
+                      {pr.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-4">
+                <div className="code">
+                  <div className="code__bar">
+                    <span className="code__title">TEMPLATE DNA (3′ → 5′)</span>
+                    <span className="code__lang">{dnaResult.dnaTriplets.length} CODONS</span>
+                  </div>
+                  <div className="p-3">
+                    <input
+                      type="text"
+                      value={dnaInput}
+                      onChange={(e) => setDnaInput(e.target.value)}
+                      placeholder="e.g. TAC CTT GTA GAA"
+                      className="w-full rounded-lg border border-white/15 bg-[#1d1d1d] px-3.5 py-2.5 font-mono text-sm font-bold tracking-wider text-[#f2f2ef] uppercase"
+                    />
+                  </div>
+                </div>
+
+                <dl className="tiles">
+                  {dnaResult.dnaTriplets.map((tri, idx) => {
+                    const mrna = dnaResult.mrnaTriplets[idx];
+                    const aa = dnaResult.aminoAcids[idx];
+                    return (
+                      <div key={`${tri}-${idx}`} className="tile">
+                        <dt>
+                          DNA {tri} → mRNA {mrna}
+                        </dt>
+                        <dd style={{ color: 'var(--accent)' }}>{aa}</dd>
+                      </div>
+                    );
+                  })}
+                </dl>
+
+                <p className="fact">
+                  <strong>Base-Pairing Rule:</strong> During RNA transcription, DNA Adenine (A) pairs with{' '}
+                  <strong>Uracil (U)</strong> instead of Thymine (T); Cytosine (C) pairs cleanly with Guanine (G).
+                </p>
+              </div>
             </div>
           </div>
-        </div>
+        </section>
       )}
     </div>
   );
