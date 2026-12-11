@@ -29,12 +29,14 @@ import { StylusCanvas } from '../components/StylusCanvas';
 import { AnnotatablePdfCanvas, type PdfFitMode } from '../components/AnnotatablePdfCanvas';
 import { downloadFileOffline } from '../utils/nativeBridge';
 import { CBSE_46_LABS } from '../utils/cbse46Catalog';
+import { CBSE_30_PHYSICS_LABS } from '../utils/cbse30PhysicsCatalog';
 import { getLabGuidancePack } from '../utils/chemLabAssistantData';
 
 interface PracticalRecordsScreenProps {
   settings: AppSettings;
   onToggleFingerDraw: () => void;
   onOpenChemLab?: (labId?: string, practicalId?: string) => void;
+  onOpenPhysicsLab?: (labId?: string, practicalId?: string) => void;
   onToast: (msg: string) => void;
 }
 
@@ -176,6 +178,7 @@ export const PracticalRecordsScreen: React.FC<PracticalRecordsScreenProps> = ({
   settings,
   onToggleFingerDraw,
   onOpenChemLab,
+  onOpenPhysicsLab,
   onToast,
 }) => {
   const subjects = settings.subjects || [];
@@ -195,6 +198,8 @@ export const PracticalRecordsScreen: React.FC<PracticalRecordsScreenProps> = ({
   const [uploading, setUploading] = useState(false);
   const [showChemLinkPicker, setShowChemLinkPicker] = useState(false);
   const [chemLinkQuery, setChemLinkQuery] = useState('');
+  const [showPhyLinkPicker, setShowPhyLinkPicker] = useState(false);
+  const [phyLinkQuery, setPhyLinkQuery] = useState('');
 
   // Attachment preview state
   const [previewAttachment, setPreviewAttachment] = useState<{
@@ -265,6 +270,25 @@ export const PracticalRecordsScreen: React.FC<PracticalRecordsScreenProps> = ({
         String(l.num).includes(q)
     );
   }, [chemLinkQuery]);
+
+  const linkedPhysicsLab = useMemo(
+    () =>
+      current?.linkedPhysicsLabId
+        ? CBSE_30_PHYSICS_LABS.find((l) => l.id === current.linkedPhysicsLabId) || null
+        : null,
+    [current?.linkedPhysicsLabId]
+  );
+
+  const filteredPhysicsLabs = useMemo(() => {
+    const q = phyLinkQuery.trim().toLowerCase();
+    if (!q) return CBSE_30_PHYSICS_LABS;
+    return CBSE_30_PHYSICS_LABS.filter(
+      (l) =>
+        l.title.toLowerCase().includes(q) ||
+        l.category.toLowerCase().includes(q) ||
+        String(l.num).includes(q)
+    );
+  }, [phyLinkQuery]);
 
   const persistRecord = async (updated: PracticalRecord) => {
     const stamped: PracticalRecord = { ...updated, updatedAt: Date.now() };
@@ -716,144 +740,273 @@ export const PracticalRecordsScreen: React.FC<PracticalRecordsScreenProps> = ({
                 </div>
               </div>
 
-              {/* Optional Virtual Chemistry Lab Link Bar */}
-              <div className="flex flex-col gap-2.5 border-b border-[var(--line)] pb-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="min-w-0 flex-1 text-xs">
-                    {linkedChemLab ? (
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-semibold text-[var(--or)]">
-                          Linked Virtual Lab #{String(linkedChemLab.num).padStart(2, '0')}:
+              {/* Optional Virtual Lab Link Bar (Physics Practical vs Virtual Chemistry Lab) */}
+              {selectedSubjectId === 'phy' ? (
+                <div className="flex flex-col gap-2.5 border-b border-[var(--line)] pb-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0 flex-1 text-xs">
+                      {linkedPhysicsLab ? (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-semibold text-[var(--or)]">
+                            Linked Physics Practical #{String(linkedPhysicsLab.num).padStart(2, '0')}:
+                          </span>
+                          <span className="font-semibold text-[var(--ink)]">
+                            {linkedPhysicsLab.title}
+                          </span>
+                          <span aria-hidden="true" className="text-[var(--mute)]">·</span>
+                          <span className="font-mono text-[11px] text-[var(--mute)]">
+                            {linkedPhysicsLab.equation}
+                          </span>
+                        </div>
+                      ) : (
+                        <span className="text-[var(--mute)]">
+                          Run interactive Physics instruments &amp; log trials directly from the separate Physics Practical workbench.
                         </span>
-                        <span className="font-semibold text-[var(--ink)]">
-                          {linkedChemLab.title}
-                        </span>
-                        <span aria-hidden="true" className="text-[var(--mute)]">·</span>
-                        <span className="font-mono text-[11px] text-[var(--mute)]">
-                          {linkedChemLab.equation}
-                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {onOpenPhysicsLab && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenPhysicsLab(linkedPhysicsLab?.id, current.id)}
+                          className="slate-btn-or flex min-h-[34px] items-center gap-1.5 rounded-xl px-3 text-xs font-semibold whitespace-nowrap"
+                        >
+                          <FlaskConical className="h-3.5 w-3.5" />
+                          {linkedPhysicsLab ? 'Run in Physics Practical' : 'Open Physics Practical'}
+                        </button>
+                      )}
+                      {linkedPhysicsLab && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            persistRecord({
+                              ...current,
+                              aim: current.aim || linkedPhysicsLab.aim,
+                              apparatus: current.apparatus || linkedPhysicsLab.apparatus.join(', '),
+                              theory: current.theory || linkedPhysicsLab.equation,
+                              procedure:
+                                current.procedure ||
+                                linkedPhysicsLab.procedure.map((s, i) => `${i + 1}. ${s}`).join('\n'),
+                              precautions:
+                                current.precautions ||
+                                linkedPhysicsLab.precautions.map((p, i) => `${i + 1}. ${p}`).join('\n'),
+                            });
+                            onToast('Synced Aim, Apparatus & Procedure from Physics Practical');
+                          }}
+                          className="slate-btn min-h-[34px] rounded-xl px-3 text-xs font-medium whitespace-nowrap"
+                        >
+                          Sync Procedure
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setShowPhyLinkPicker((v) => !v)}
+                        className="slate-btn min-h-[34px] rounded-xl px-3 text-xs font-semibold whitespace-nowrap"
+                      >
+                        {linkedPhysicsLab ? 'Change Physics Lab' : 'Link Physics Practical'}
+                      </button>
+                      {linkedPhysicsLab && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            persistRecord({ ...current, linkedPhysicsLabId: undefined });
+                            onToast('Unlinked Physics Practical');
+                          }}
+                          className="slate-btn min-h-[34px] rounded-xl px-2.5 text-xs text-[var(--danger)] whitespace-nowrap"
+                        >
+                          Unlink
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {showPhyLinkPicker && (
+                    <div className="space-y-2 rounded-2xl border border-[var(--line)] bg-[var(--card2)] p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <input
+                          type="text"
+                          value={phyLinkQuery}
+                          onChange={(e) => setPhyLinkQuery(e.target.value)}
+                          placeholder="Search 30 CBSE Physics practicals..."
+                          className="slate-input min-h-[36px] min-w-[220px] flex-1 px-3 text-xs"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowPhyLinkPicker(false)}
+                          className="slate-btn min-h-[36px] rounded-xl px-3 text-xs"
+                        >
+                          Close
+                        </button>
                       </div>
-                    ) : (
-                      <span className="text-[var(--mute)]">
-                        Want interactive guidance &amp; readings? Link this practical record to any of the 46 Virtual Chemistry Labs.
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {linkedChemLab && onOpenChemLab && (
-                      <button
-                        type="button"
-                        onClick={() => onOpenChemLab(linkedChemLab.id, current.id)}
-                        className="slate-btn-or flex min-h-[34px] items-center gap-1.5 rounded-xl px-3 text-xs font-semibold whitespace-nowrap"
-                      >
-                        <FlaskConical className="h-3.5 w-3.5" />
-                        Run in Virtual Lab
-                      </button>
-                    )}
-                    {linkedChemLab && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const pack = getLabGuidancePack({
-                            activeModule: linkedChemLab.engineKind,
-                            activeLab: linkedChemLab,
-                            activePresetKey: linkedChemLab.presetKey,
-                            checkedPrereqIds: [],
-                          });
-                          const apparatusText = pack.prerequisites
-                            .filter((p) => p.category !== 'Setup & Safety')
-                            .map((p) => `${p.label} (${p.detail})`)
-                            .join('\n');
-                          const procText = pack.procedureTable
-                            .map((r) => `${r.stepNo}. [${r.stage}] ${r.instruction}`)
-                            .join('\n');
-                          persistRecord({
-                            ...current,
-                            aim: current.aim || linkedChemLab.aim,
-                            apparatus: current.apparatus || apparatusText,
-                            theory: current.theory || linkedChemLab.equation,
-                            procedure: current.procedure || procText,
-                            precautions:
-                              current.precautions ||
-                              pack.precautions.map((p, i) => `${i + 1}. ${p}`).join('\n'),
-                          });
-                          onToast('Filled missing Aim, Apparatus & Procedure from Virtual Lab');
-                        }}
-                        className="slate-btn min-h-[34px] rounded-xl px-3 text-xs font-medium whitespace-nowrap"
-                      >
-                        Sync Procedure &amp; Prereqs
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => setShowChemLinkPicker((v) => !v)}
-                      className="slate-btn min-h-[34px] rounded-xl px-3 text-xs font-semibold whitespace-nowrap"
-                    >
-                      {linkedChemLab ? 'Change Lab Link' : 'Link Virtual Chem Lab'}
-                    </button>
-                    {linkedChemLab && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          persistRecord({ ...current, linkedChemLabId: undefined });
-                          onToast('Unlinked Virtual Chemistry Lab');
-                        }}
-                        className="slate-btn min-h-[34px] rounded-xl px-2.5 text-xs text-[var(--danger)] whitespace-nowrap"
-                      >
-                        Unlink
-                      </button>
-                    )}
-                  </div>
+                      <div className="grid max-h-[210px] gap-1.5 overflow-y-auto sm:grid-cols-2">
+                        {filteredPhysicsLabs.map((lab) => {
+                          const isLinked = current.linkedPhysicsLabId === lab.id;
+                          return (
+                            <button
+                              key={lab.id}
+                              type="button"
+                              onClick={() => {
+                                persistRecord({ ...current, linkedPhysicsLabId: lab.id });
+                                setShowPhyLinkPicker(false);
+                                onToast(`Linked Physics Practical #${String(lab.num).padStart(2, '0')}: ${lab.title}`);
+                              }}
+                              className={`flex flex-col items-start rounded-xl border p-2.5 text-left text-xs transition ${
+                                isLinked
+                                  ? 'border-[var(--or)] bg-[var(--inv)] text-[var(--invt)]'
+                                  : 'border-[var(--line)] bg-[var(--card)] hover:border-[var(--or)]'
+                              }`}
+                            >
+                              <span className="font-mono text-[10px] font-bold text-[var(--or)]">
+                                #{String(lab.num).padStart(2, '0')} · {lab.classLevel}
+                              </span>
+                              <span className="font-semibold">{lab.title}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
                 </div>
+              ) : (
+                <div className="flex flex-col gap-2.5 border-b border-[var(--line)] pb-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0 flex-1 text-xs">
+                      {linkedChemLab ? (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-semibold text-[var(--or)]">
+                            Linked Virtual Lab #{String(linkedChemLab.num).padStart(2, '0')}:
+                          </span>
+                          <span className="font-semibold text-[var(--ink)]">
+                            {linkedChemLab.title}
+                          </span>
+                          <span aria-hidden="true" className="text-[var(--mute)]">·</span>
+                          <span className="font-mono text-[11px] text-[var(--mute)]">
+                            {linkedChemLab.equation}
+                          </span>
+                        </div>
+                      ) : (
+                        <span className="text-[var(--mute)]">
+                          Want interactive guidance &amp; readings? Link this practical record to any of the 46 Virtual Chemistry Labs.
+                        </span>
+                      )}
+                    </div>
 
-                {showChemLinkPicker && (
-                  <div className="space-y-2 rounded-2xl border border-[var(--line)] bg-[var(--card2)] p-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <input
-                        type="text"
-                        value={chemLinkQuery}
-                        onChange={(e) => setChemLinkQuery(e.target.value)}
-                        placeholder="Search 46 CBSE Chemistry labs to link..."
-                        className="slate-input min-h-[36px] min-w-[220px] flex-1 px-3 text-xs"
-                      />
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {linkedChemLab && onOpenChemLab && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenChemLab(linkedChemLab.id, current.id)}
+                          className="slate-btn-or flex min-h-[34px] items-center gap-1.5 rounded-xl px-3 text-xs font-semibold whitespace-nowrap"
+                        >
+                          <FlaskConical className="h-3.5 w-3.5" />
+                          Run in Virtual Lab
+                        </button>
+                      )}
+                      {linkedChemLab && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const pack = getLabGuidancePack({
+                              activeModule: linkedChemLab.engineKind,
+                              activeLab: linkedChemLab,
+                              activePresetKey: linkedChemLab.presetKey,
+                              checkedPrereqIds: [],
+                            });
+                            const apparatusText = pack.prerequisites
+                              .filter((p) => p.category !== 'Setup & Safety')
+                              .map((p) => `${p.label} (${p.detail})`)
+                              .join('\n');
+                            const procText = pack.procedureTable
+                              .map((r) => `${r.stepNo}. [${r.stage}] ${r.instruction}`)
+                              .join('\n');
+                            persistRecord({
+                              ...current,
+                              aim: current.aim || linkedChemLab.aim,
+                              apparatus: current.apparatus || apparatusText,
+                              theory: current.theory || linkedChemLab.equation,
+                              procedure: current.procedure || procText,
+                              precautions:
+                                current.precautions ||
+                                pack.precautions.map((p, i) => `${i + 1}. ${p}`).join('\n'),
+                            });
+                            onToast('Filled missing Aim, Apparatus & Procedure from Virtual Lab');
+                          }}
+                          className="slate-btn min-h-[34px] rounded-xl px-3 text-xs font-medium whitespace-nowrap"
+                        >
+                          Sync Procedure &amp; Prereqs
+                        </button>
+                      )}
                       <button
                         type="button"
-                        onClick={() => setShowChemLinkPicker(false)}
-                        className="slate-btn min-h-[36px] rounded-xl px-3 text-xs"
+                        onClick={() => setShowChemLinkPicker((v) => !v)}
+                        className="slate-btn min-h-[34px] rounded-xl px-3 text-xs font-semibold whitespace-nowrap"
                       >
-                        Close
+                        {linkedChemLab ? 'Change Lab Link' : 'Link Virtual Chem Lab'}
                       </button>
-                    </div>
-                    <div className="grid max-h-[210px] gap-1.5 overflow-y-auto sm:grid-cols-2">
-                      {filteredChemLabs.map((lab) => {
-                        const isLinked = current.linkedChemLabId === lab.id;
-                        return (
-                          <button
-                            key={lab.id}
-                            type="button"
-                            onClick={() => {
-                              persistRecord({ ...current, linkedChemLabId: lab.id });
-                              setShowChemLinkPicker(false);
-                              onToast(`Linked to Lab #${String(lab.num).padStart(2, '0')}: ${lab.title}`);
-                            }}
-                            className={`flex flex-col items-start rounded-xl border p-2.5 text-left text-xs transition ${
-                              isLinked
-                                ? 'border-[var(--or)] bg-[var(--inv)] text-[var(--invt)]'
-                                : 'border-[var(--line)] bg-[var(--card)] hover:border-[var(--or)]'
-                            }`}
-                          >
-                            <span className="font-mono text-[10px] font-bold text-[var(--or)]">
-                              #{String(lab.num).padStart(2, '0')} · {lab.classLevel}
-                            </span>
-                            <span className="font-semibold">{lab.title}</span>
-                          </button>
-                        );
-                      })}
+                      {linkedChemLab && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            persistRecord({ ...current, linkedChemLabId: undefined });
+                            onToast('Unlinked Virtual Chemistry Lab');
+                          }}
+                          className="slate-btn min-h-[34px] rounded-xl px-2.5 text-xs text-[var(--danger)] whitespace-nowrap"
+                        >
+                          Unlink
+                        </button>
+                      )}
                     </div>
                   </div>
-                )}
-              </div>
+
+                  {showChemLinkPicker && (
+                    <div className="space-y-2 rounded-2xl border border-[var(--line)] bg-[var(--card2)] p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <input
+                          type="text"
+                          value={chemLinkQuery}
+                          onChange={(e) => setChemLinkQuery(e.target.value)}
+                          placeholder="Search 46 CBSE Chemistry labs to link..."
+                          className="slate-input min-h-[36px] min-w-[220px] flex-1 px-3 text-xs"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowChemLinkPicker(false)}
+                          className="slate-btn min-h-[36px] rounded-xl px-3 text-xs"
+                        >
+                          Close
+                        </button>
+                      </div>
+                      <div className="grid max-h-[210px] gap-1.5 overflow-y-auto sm:grid-cols-2">
+                        {filteredChemLabs.map((lab) => {
+                          const isLinked = current.linkedChemLabId === lab.id;
+                          return (
+                            <button
+                              key={lab.id}
+                              type="button"
+                              onClick={() => {
+                                persistRecord({ ...current, linkedChemLabId: lab.id });
+                                setShowChemLinkPicker(false);
+                                onToast(`Linked to Lab #${String(lab.num).padStart(2, '0')}: ${lab.title}`);
+                              }}
+                              className={`flex flex-col items-start rounded-xl border p-2.5 text-left text-xs transition ${
+                                isLinked
+                                  ? 'border-[var(--or)] bg-[var(--inv)] text-[var(--invt)]'
+                                  : 'border-[var(--line)] bg-[var(--card)] hover:border-[var(--or)]'
+                              }`}
+                            >
+                              <span className="font-mono text-[10px] font-bold text-[var(--or)]">
+                                #{String(lab.num).padStart(2, '0')} · {lab.classLevel}
+                              </span>
+                              <span className="font-semibold">{lab.title}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Lab Sections Grid */}
               <div className="grid gap-4 md:grid-cols-2">

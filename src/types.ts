@@ -154,6 +154,7 @@ export interface PracticalRecord {
   result: string;
   precautions: string;
   linkedChemLabId?: string;
+  linkedPhysicsLabId?: string;
   sketchStrokes?: Stroke[];
   attachments: PracticalAttachment[];
   createdAt: number;
@@ -178,8 +179,13 @@ export type ScreenName =
   | 'notebook'
   | 'textbooks'
   | 'library'
+  | 'litlab'
   | 'practicals'
   | 'chemlab'
+  | 'physicslab'
+  | 'mathlab'
+  | 'organicchem'
+  | 'opticslab'
   | 'atoms'
   | 'biolab'
   | 'robotics'

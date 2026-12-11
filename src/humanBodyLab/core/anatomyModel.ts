@@ -168,7 +168,7 @@ function buildLungBodyGeometry(side: 'right' | 'left'): THREE.BufferGeometry {
   return geo;
 }
 
-export function buildHumanAnatomyModel(maxAnisotropy = 4): BuiltAnatomyModel {
+export function buildHumanAnatomyModel(maxAnisotropy = 4, lowMem = false): BuiltAnatomyModel {
   const disposables: Array<{ dispose: () => void }> = [];
   const trackGeo = <T extends THREE.BufferGeometry>(g: T): T => {
     disposables.push(g);
@@ -179,7 +179,7 @@ export function buildHumanAnatomyModel(maxAnisotropy = 4): BuiltAnatomyModel {
     return m;
   };
 
-  const texSet: AnatomyTextureSet = createAnatomyTextureSet(maxAnisotropy);
+  const texSet: AnatomyTextureSet = createAnatomyTextureSet(maxAnisotropy, lowMem);
   disposables.push(texSet);
 
   const root = new THREE.Group();
@@ -210,9 +210,9 @@ export function buildHumanAnatomyModel(maxAnisotropy = 4): BuiltAnatomyModel {
 
   const organGroups: Record<string, THREE.Group> = {};
   const organMeshes: Record<string, THREE.Mesh[]> = {};
-  const organMaterials: Record<string, THREE.MeshPhysicalMaterial[]> = {};
+  const organMaterials: Record<string, THREE.MeshStandardMaterial[]> = {};
   const baseMatState = new WeakMap<
-    THREE.MeshPhysicalMaterial,
+    THREE.MeshStandardMaterial,
     {
       color: THREE.Color;
       opacity: number;
@@ -257,25 +257,30 @@ export function buildHumanAnatomyModel(maxAnisotropy = 4): BuiltAnatomyModel {
       bumpScale?: number;
       fresnelShell?: boolean;
     } = {}
-  ): THREE.MeshPhysicalMaterial {
+  ): THREE.MeshStandardMaterial {
     const opacity = opts.opacity ?? 1.0;
+    const baseCfg = {
+      color: new THREE.Color(colorHex),
+      map: opts.map ?? null,
+      roughness: lowMem ? Math.max(0.22, (opts.roughness ?? 0.5) - (opts.clearcoat ?? 0.2) * 0.16) : (opts.roughness ?? 0.5),
+      metalness: opts.metalness ?? 0.02,
+      transparent: opacity < 1,
+      opacity,
+      depthWrite: opacity >= 0.99,
+      bumpMap: lowMem ? null : (opts.bumpMap ?? null),
+      bumpScale: !lowMem && opts.bumpMap ? opts.bumpScale ?? 0.01 : 0,
+    };
     const mat = trackMat(
-      new THREE.MeshPhysicalMaterial({
-        color: new THREE.Color(colorHex),
-        map: opts.map ?? null,
-        roughness: opts.roughness ?? 0.5,
-        metalness: opts.metalness ?? 0.02,
-        clearcoat: opts.clearcoat ?? 0.22,
-        clearcoatRoughness: opts.clearcoatRoughness ?? 0.34,
-        sheen: opts.sheen ?? 0.16,
-        sheenRoughness: 0.65,
-        sheenColor: new THREE.Color(opts.sheenColor ?? '#ffeae3'),
-        transparent: opacity < 1,
-        opacity,
-        depthWrite: opacity >= 0.99,
-        bumpMap: opts.bumpMap ?? null,
-        bumpScale: opts.bumpMap ? opts.bumpScale ?? 0.01 : 0,
-      })
+      lowMem
+        ? new THREE.MeshStandardMaterial(baseCfg)
+        : new THREE.MeshPhysicalMaterial({
+            ...baseCfg,
+            clearcoat: opts.clearcoat ?? 0.22,
+            clearcoatRoughness: opts.clearcoatRoughness ?? 0.34,
+            sheen: opts.sheen ?? 0.16,
+            sheenRoughness: 0.65,
+            sheenColor: new THREE.Color(opts.sheenColor ?? '#ffeae3'),
+          })
     );
     if (opts.fresnelShell) {
       mat.onBeforeCompile = (shader) => {
@@ -307,7 +312,7 @@ export function buildHumanAnatomyModel(maxAnisotropy = 4): BuiltAnatomyModel {
     organId: string,
     systemId: BodySystemId,
     geometry: THREE.BufferGeometry,
-    material: THREE.MeshPhysicalMaterial,
+    material: THREE.MeshStandardMaterial,
     pos: [number, number, number] = [0, 0, 0],
     rot: [number, number, number] = [0, 0, 0],
     scale: [number, number, number] = [1, 1, 1],
@@ -345,8 +350,10 @@ export function buildHumanAnatomyModel(maxAnisotropy = 4): BuiltAnatomyModel {
     radialSeg = 10,
     tubularSeg = 20
   ): THREE.TubeGeometry {
+    const rSeg = lowMem ? Math.max(5, Math.round(radialSeg * 0.7)) : radialSeg;
+    const tSeg = lowMem ? Math.max(6, Math.round(tubularSeg * 0.72)) : tubularSeg;
     const curve = new THREE.CatmullRomCurve3(points.map((p) => new THREE.Vector3(p[0], p[1], p[2])));
-    return trackGeo(new THREE.TubeGeometry(curve, tubularSeg, radius, radialSeg, false));
+    return trackGeo(new THREE.TubeGeometry(curve, tSeg, radius, rSeg, false));
   }
 
   // Convenience material factories per organ so isolating/highlighting never leaks across organs
@@ -1025,8 +1032,13 @@ export function buildHumanAnatomyModel(maxAnisotropy = 4): BuiltAnatomyModel {
     }
   }
 
-  function applyMaterialStates() {
-    for (const organ of ORGANS) {
+  function applyMaterialStates(onlyOrganIds?: Array<string | null>) {
+    const list = onlyOrganIds
+      ? onlyOrganIds
+          .filter((id): id is string => Boolean(id && organMaterials[id]))
+          .map((id) => ({ id }))
+      : ORGANS;
+    for (const organ of list) {
       const mats = organMaterials[organ.id] || [];
       const isSelected = curSelected === organ.id;
       const isHovered = curHovered === organ.id;
@@ -1036,9 +1048,12 @@ export function buildHumanAnatomyModel(maxAnisotropy = 4): BuiltAnatomyModel {
         const base = baseMatState.get(m);
         if (!base) continue;
 
+        const prevClipLen = m.clippingPlanes ? m.clippingPlanes.length : 0;
+        const nextClipLen = curClipPlane ? 1 : 0;
         m.clippingPlanes = curClipPlane ? [curClipPlane] : [];
         m.clipShadows = true;
 
+        const prevTransparent = m.transparent;
         if (isDimmedByIsolation) {
           m.color.copy(base.color);
           m.transparent = true;
@@ -1068,7 +1083,9 @@ export function buildHumanAnatomyModel(maxAnisotropy = 4): BuiltAnatomyModel {
           m.emissive.copy(isSelected || isHovered ? ACCENT_ORANGE : base.emissive);
           m.emissiveIntensity = isSelected ? 0.36 : isHovered ? 0.2 : base.emissiveIntensity;
         }
-        m.needsUpdate = true;
+        if (prevTransparent !== m.transparent || (prevClipLen > 0) !== (nextClipLen > 0)) {
+          m.needsUpdate = true;
+        }
       }
     }
   }
@@ -1122,6 +1139,7 @@ export function buildHumanAnatomyModel(maxAnisotropy = 4): BuiltAnatomyModel {
       applyVisibilityStates();
     },
     setXRay(enabled: boolean) {
+      if (curXRay === enabled) return;
       curXRay = enabled;
       applyMaterialStates();
     },
@@ -1137,16 +1155,21 @@ export function buildHumanAnatomyModel(maxAnisotropy = 4): BuiltAnatomyModel {
       plinthBaseMat.needsUpdate = true;
     },
     setIsolateOrgan(organId: string | null) {
+      if (curIsolated === organId) return;
       curIsolated = organId;
       applyMaterialStates();
     },
     setSelectedOrgan(organId: string | null) {
+      if (curSelected === organId) return;
+      const prev = curSelected;
       curSelected = organId;
-      applyMaterialStates();
+      applyMaterialStates([prev, organId]);
     },
     setHoveredOrgan(organId: string | null) {
+      if (curHovered === organId) return;
+      const prev = curHovered;
       curHovered = organId;
-      applyMaterialStates();
+      applyMaterialStates([prev, organId]);
     },
     setClipPlane(plane: THREE.Plane | null) {
       curClipPlane = plane;

@@ -4,6 +4,8 @@ import {
   BookOpen,
   Calculator,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   ClipboardCopy,
   Droplets,
   Flame,
@@ -20,6 +22,7 @@ import {
   Square,
   Table2,
   TestTube2,
+  Trash2,
   Wind,
   X,
 } from 'lucide-react';
@@ -93,6 +96,17 @@ function nowTimeStr() {
   const d = new Date();
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
 }
+
+const OPEN_BENCH_ENGINES: { id: CbseEngineKind; label: string }[] = [
+  { id: 'stoich', label: 'Stoichiometry' },
+  { id: 'kinetics', label: 'Kinetics' },
+  { id: 'electrochem', label: 'Electrochemistry' },
+  { id: 'thermo', label: 'Thermochemistry' },
+  { id: 'equilibrium', label: 'Equilibrium' },
+  { id: 'chromatography', label: 'Chromatography' },
+  { id: 'organic', label: 'Organic Tests' },
+  { id: 'reaction_tube', label: 'Reaction Tubes' },
+];
 
 export const ChemistryLabScreen: React.FC<ChemistryLabScreenProps> = ({
   initialLabId,
@@ -203,11 +217,21 @@ export const ChemistryLabScreen: React.FC<ChemistryLabScreenProps> = ({
     return 'Overshot Endpoint';
   }, [volumeAddedInTrial, equivalenceAddedMl]);
 
+  const titrationLivePh = useMemo(() => {
+    const delta = volumeAddedInTrial - equivalenceAddedMl;
+    return +(1.7 + 10.6 / (1 + Math.exp(-3.2 * delta))).toFixed(2);
+  }, [volumeAddedInTrial, equivalenceAddedMl]);
+
+  const meanTitreMl = useMemo(() => {
+    if (titreTable.length === 0) return null;
+    return +(titreTable.reduce((acc, r) => acc + r.usedMl, 0) / titreTable.length).toFixed(2);
+  }, [titreTable]);
+
   const addTitrant = (deltaMl: number) => {
     setBuretteReadingMl((prev) => {
       if (prev >= 50) {
         setIsDripping(false);
-        onToast('Burette empty at 50.00 mL — refill burette');
+        onToast('Burette empty at 50.00 mL — click Next Trial to refill');
         return 50;
       }
       return Math.min(50, +(prev + deltaMl).toFixed(2));
@@ -247,6 +271,13 @@ export const ChemistryLabScreen: React.FC<ChemistryLabScreenProps> = ({
     setTitrationHint(false);
   };
 
+  const handleRefillNextTrial = () => {
+    setIsDripping(false);
+    setBuretteReadingMl(0);
+    setTrialStartMl(0);
+    onToast('Burette refilled to 0.00 mL & fresh flask ready for next trial');
+  };
+
   const handleRecordTitre = () => {
     if (volumeAddedInTrial <= 0) {
       onToast('Dispense titrant into the flask before recording reading');
@@ -274,12 +305,19 @@ export const ChemistryLabScreen: React.FC<ChemistryLabScreenProps> = ({
     onToast(`Logged Trial ${nextTrial.trialNo}: ${nextTrial.usedMl.toFixed(2)} mL`);
   };
 
+  const handleDeleteTitre = (trialNo: number) => {
+    setTitreTable((prev) =>
+      prev.filter((t) => t.trialNo !== trialNo).map((t, idx) => ({ ...t, trialNo: idx + 1 }))
+    );
+  };
+
   // =========================================================
   // MODULE 2: QUALITATIVE SALT ANALYSIS
   // =========================================================
   const [unknownMode, setUnknownMode] = useState<boolean>(false);
   const [activeSaltId, setActiveSaltId] = useState<string>(SALT_SAMPLES[0].id);
   const [activeReagent, setActiveReagent] = useState<SaltReagentId>('water');
+  const [testedReagentsBySalt, setTestedReagentsBySalt] = useState<Record<string, SaltReagentId[]>>({});
   const [tubeHeated, setTubeHeated] = useState<boolean>(false);
   const [guessCation, setGuessCation] = useState<string>(CATION_CHOICES[0]);
   const [guessAnion, setGuessAnion] = useState<string>(ANION_CHOICES[1]);
@@ -297,6 +335,11 @@ export const ChemistryLabScreen: React.FC<ChemistryLabScreenProps> = ({
 
   const handleRunSaltReagent = (reagentId: SaltReagentId) => {
     setActiveReagent(reagentId);
+    const key = `${activeSalt.id}:${unknownMode ? 'unk' : 'kn'}`;
+    setTestedReagentsBySalt((prev) => {
+      const list = prev[key] || [];
+      return list.includes(reagentId) ? prev : { ...prev, [key]: [...list, reagentId] };
+    });
     const rMeta = SALT_REAGENTS.find((r) => r.id === reagentId);
     const res = evaluateSaltTest(activeSalt, reagentId, tubeHeated);
     logJournal(
@@ -680,7 +723,10 @@ export const ChemistryLabScreen: React.FC<ChemistryLabScreenProps> = ({
             ] as const
           ).map((tab) => {
             const Icon = tab.icon;
-            const active = activeModule === tab.id;
+            const active =
+              tab.id === 'stoich'
+                ? OPEN_BENCH_ENGINES.some((e) => e.id === activeModule)
+                : activeModule === tab.id;
             return (
               <button
                 key={tab.id}
@@ -916,6 +962,30 @@ export const ChemistryLabScreen: React.FC<ChemistryLabScreenProps> = ({
         </div>
       )}
 
+      {/* Open Bench 8-Engine Quick Switcher */}
+      {OPEN_BENCH_ENGINES.some((e) => e.id === activeModule) && (
+        <div className="slate-card flex flex-wrap items-center gap-1.5 px-3 py-2">
+          <span className="mr-1 text-[11px] font-bold uppercase tracking-wide text-[var(--mute)]">
+            Open Bench Modules:
+          </span>
+          {OPEN_BENCH_ENGINES.map((eng) => {
+            const active = activeModule === eng.id;
+            return (
+              <button
+                key={eng.id}
+                type="button"
+                onClick={() => setActiveModule(eng.id)}
+                className={`min-h-[34px] rounded-lg px-2.5 text-xs font-semibold whitespace-nowrap ${
+                  active ? 'slate-btn-inv' : 'slate-btn'
+                }`}
+              >
+                {eng.label}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       {/* Clean Unboxed Active Experiment Header */}
       {activeLab && !showAll46Drawer && (
         <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[var(--line)] px-1 pb-3">
@@ -932,8 +1002,38 @@ export const ChemistryLabScreen: React.FC<ChemistryLabScreenProps> = ({
             <h2 className="text-lg font-bold tracking-tight text-[var(--ink)]">{activeLab.title}</h2>
             <p className="max-w-3xl text-xs leading-relaxed text-[var(--mute)]">{activeLab.aim}</p>
           </div>
-          <div className="font-mono text-xs font-semibold text-[var(--ink)]">
-            {activeLab.equation}
+          <div className="flex flex-col items-end gap-2">
+            <div className="font-mono text-xs font-semibold text-[var(--ink)]">
+              {activeLab.equation}
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  const idx = CBSE_46_LABS.findIndex((l) => l.id === activeLab.id);
+                  const prev = CBSE_46_LABS[(idx - 1 + CBSE_46_LABS.length) % CBSE_46_LABS.length];
+                  launchCbseLab(prev);
+                }}
+                className="slate-btn flex min-h-[34px] items-center gap-1 rounded-lg px-2.5 text-xs font-semibold"
+                title="Previous CBSE Lab"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+                Prev
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const idx = CBSE_46_LABS.findIndex((l) => l.id === activeLab.id);
+                  const next = CBSE_46_LABS[(idx + 1) % CBSE_46_LABS.length];
+                  launchCbseLab(next);
+                }}
+                className="slate-btn flex min-h-[34px] items-center gap-1 rounded-lg px-2.5 text-xs font-semibold"
+                title="Next CBSE Lab"
+              >
+                Next
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -1007,11 +1107,20 @@ export const ChemistryLabScreen: React.FC<ChemistryLabScreenProps> = ({
               </select>
               <button
                 type="button"
+                onClick={handleRefillNextTrial}
+                className="chem-stage-btn flex min-h-[40px] items-center gap-1.5 rounded-xl px-3 text-xs font-semibold whitespace-nowrap"
+                title="Refill burette to 0.00 mL and keep recorded trials"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                Next Trial
+              </button>
+              <button
+                type="button"
                 onClick={() => handleSelectTitrationPreset(preset.id)}
-                className="chem-stage-btn flex min-h-[40px] items-center gap-1.5 rounded-xl px-3 text-xs font-semibold"
+                className="chem-stage-btn flex min-h-[40px] items-center gap-1.5 rounded-xl px-3 text-xs font-semibold whitespace-nowrap"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
-                Refill
+                Reset
               </button>
             </div>
 
@@ -1183,7 +1292,7 @@ export const ChemistryLabScreen: React.FC<ChemistryLabScreenProps> = ({
 
                 <div className="chem-lcd p-3 text-center">
                   <div className="text-[10px] font-semibold tracking-wider text-slate-400">
-                    VOLUME ADDED
+                    BURETTE {buretteReadingMl.toFixed(2)} mL · pH {titrationLivePh.toFixed(2)}
                   </div>
                   <div className="mt-0.5 font-mono text-2xl font-bold text-amber-400 tabular-nums">
                     {volumeAddedInTrial.toFixed(2)} <span className="text-xs text-slate-400">mL</span>
@@ -1265,30 +1374,89 @@ export const ChemistryLabScreen: React.FC<ChemistryLabScreenProps> = ({
                       <th className="py-2 pr-2">Trial</th>
                       <th className="py-2 pr-2 text-right">Initial (mL)</th>
                       <th className="py-2 pr-2 text-right">Final (mL)</th>
-                      <th className="py-2 text-right">Titre Volume (mL)</th>
+                      <th className="py-2 pr-2 text-right">Titre (mL)</th>
+                      <th className="py-2 text-right"></th>
                     </tr>
                   </thead>
                   <tbody>
                     {titreTable.length === 0 ? (
                       <tr>
-                        <td colSpan={4} className="py-6 text-center font-sans text-xs text-[var(--mute)]">
+                        <td colSpan={5} className="py-5 text-center font-sans text-xs text-[var(--mute)]">
                           No readings recorded yet. Titrate slowly near the endpoint!
                         </td>
                       </tr>
                     ) : (
                       titreTable.map((row) => (
                         <tr key={row.trialNo} className="border-b border-[var(--line)]/60">
-                          <td className="py-2.5 pr-2 font-bold">#{row.trialNo}</td>
-                          <td className="py-2.5 pr-2 text-right">{row.initialMl.toFixed(2)}</td>
-                          <td className="py-2.5 pr-2 text-right">{row.finalMl.toFixed(2)}</td>
-                          <td className="py-2.5 text-right font-bold text-[var(--or)]">
+                          <td className="py-2 pr-2 font-bold">#{row.trialNo}</td>
+                          <td className="py-2 pr-2 text-right">{row.initialMl.toFixed(2)}</td>
+                          <td className="py-2 pr-2 text-right">{row.finalMl.toFixed(2)}</td>
+                          <td className="py-2 pr-2 text-right font-bold text-[var(--or)]">
                             {row.usedMl.toFixed(2)} mL
+                          </td>
+                          <td className="py-2 text-right">
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteTitre(row.trialNo)}
+                              aria-label={`Delete Trial ${row.trialNo}`}
+                              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--mute)] hover:bg-[var(--card2)] hover:text-[var(--danger)]"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
                           </td>
                         </tr>
                       ))
                     )}
                   </tbody>
+                  {meanTitreMl !== null && (
+                    <tfoot>
+                      <tr className="border-t border-[var(--line)] bg-[var(--card2)]">
+                        <td colSpan={3} className="py-2 px-2 font-sans text-[11px] font-semibold text-[var(--mute)]">
+                          Concordant Mean ({titreTable.length} trial{titreTable.length === 1 ? '' : 's'})
+                        </td>
+                        <td colSpan={2} className="py-2 px-2 text-right font-bold text-[var(--ink)]">
+                          {meanTitreMl.toFixed(2)} mL
+                        </td>
+                      </tr>
+                    </tfoot>
+                  )}
                 </table>
+              </div>
+
+              {/* Live pH vs Volume Added Equivalence Curve */}
+              <div className="slate-subcard p-2.5">
+                <div className="mb-1 flex items-center justify-between text-[10px] font-semibold text-[var(--mute)]">
+                  <span>LIVE TITRATION pH CURVE</span>
+                  <span className="font-mono tabular-nums">
+                    pH {titrationLivePh.toFixed(2)} at {volumeAddedInTrial.toFixed(2)} mL
+                  </span>
+                </div>
+                <svg viewBox="0 0 260 88" className="h-[82px] w-full">
+                  <line x1="26" y1="72" x2="248" y2="72" stroke="var(--mute)" strokeWidth="1" />
+                  <line x1="26" y1="8" x2="26" y2="72" stroke="var(--mute)" strokeWidth="1" />
+                  <line x1="26" y1="40" x2="248" y2="40" stroke="var(--line)" strokeDasharray="3 3" strokeWidth="0.9" />
+                  {(() => {
+                    const maxV = Math.max(28, Math.ceil(equivalenceAddedMl * 1.45));
+                    const pts: string[] = [];
+                    for (let i = 0; i <= 44; i++) {
+                      const v = (i / 44) * maxV;
+                      const ph = 1.7 + 10.6 / (1 + Math.exp(-3.2 * (v - equivalenceAddedMl)));
+                      const x = 26 + (v / maxV) * 218;
+                      const y = 72 - ((ph - 1) / 13) * 60;
+                      pts.push(`${i === 0 ? 'M' : 'L'} ${x.toFixed(1)} ${y.toFixed(1)}`);
+                    }
+                    const curX = 26 + Math.min(1, volumeAddedInTrial / maxV) * 218;
+                    const curY = 72 - ((titrationLivePh - 1) / 13) * 60;
+                    return (
+                      <>
+                        <path d={pts.join(' ')} fill="none" stroke="rgba(249,115,22,0.45)" strokeWidth="1.6" />
+                        <circle cx={curX} cy={curY} r="4" fill="var(--or)" stroke="#ffffff" strokeWidth="1.2" />
+                      </>
+                    );
+                  })()}
+                  <text x="138" y="84" textAnchor="middle" fontSize="8" fill="var(--mute)">Volume Added (mL)</text>
+                  <text x="12" y="42" textAnchor="middle" fontSize="8" fill="var(--mute)" transform="rotate(-90 12 42)">pH</text>
+                </svg>
               </div>
             </div>
 
@@ -1520,10 +1688,17 @@ export const ChemistryLabScreen: React.FC<ChemistryLabScreenProps> = ({
           <div className="flex flex-col gap-4">
             {/* Glass Reagent Dropper Bottle Shelf */}
             <div className="slate-card flex flex-col gap-3 p-4">
-              <h3 className="text-sm font-bold">Reagent Dropper Shelf</h3>
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-bold">Reagent Dropper Shelf</h3>
+                <span className="font-mono text-[11px] font-semibold text-[var(--mute)] tabular-nums">
+                  {(testedReagentsBySalt[`${activeSalt.id}:${unknownMode ? 'unk' : 'kn'}`] || []).length}/{SALT_REAGENTS.length} Tested
+                </span>
+              </div>
               <div className="grid grid-cols-2 gap-2">
                 {SALT_REAGENTS.map((r) => {
                   const isSel = r.id === activeReagent;
+                  const testedList = testedReagentsBySalt[`${activeSalt.id}:${unknownMode ? 'unk' : 'kn'}`] || [];
+                  const wasTested = testedList.includes(r.id);
                   return (
                     <button
                       key={r.id}
@@ -1543,7 +1718,12 @@ export const ChemistryLabScreen: React.FC<ChemistryLabScreenProps> = ({
                         <rect x="7" y="19" width="14" height="9" rx="1" fill="#ffffff" fillOpacity="0.88" />
                       </svg>
                       <div className="min-w-0 flex-1">
-                        <div className="truncate font-mono text-xs font-bold">{r.formula}</div>
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="truncate font-mono text-xs font-bold">{r.formula}</span>
+                          {wasTested && (
+                            <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                          )}
+                        </div>
                         <div className="truncate text-[10px] opacity-80">{r.role}</div>
                       </div>
                     </button>
@@ -1649,7 +1829,7 @@ export const ChemistryLabScreen: React.FC<ChemistryLabScreenProps> = ({
             {/* Charcoal Grey Optical Fume-Hood Box inside Grey Bench */}
             <div className="relative flex flex-col items-center justify-center rounded-2xl border border-[var(--chem-stage-border)] bg-[#1f2227] px-3 py-4 text-slate-200">
               {cobaltGlass && (
-                <div className="pointer-events-none absolute inset-y-2 right-4 w-1/2 rounded-xl border border-indigo-400/45 bg-indigo-900/35" />
+                <div className="pointer-events-none absolute top-2 bottom-2 right-4 w-1/2 rounded-xl border border-indigo-400/45 bg-indigo-900/35" />
               )}
 
               <svg viewBox="0 0 250 270" className="h-[244px] w-[236px] select-none">
@@ -1720,7 +1900,7 @@ export const ChemistryLabScreen: React.FC<ChemistryLabScreenProps> = ({
               </svg>
 
               {/* Visible Atomic Emission Spectroscope Strip (400-770 nm) */}
-              <div className="mt-2 w-full max-w-[380px] rounded-xl border border-white/15 bg-black/70 p-2.5">
+              <div className="mt-2 w-full max-w-[380px] rounded-xl border border-white/15 bg-black/75 p-2.5">
                 <div className="mb-1 flex justify-between font-mono text-[10px] text-slate-400">
                   <span>400 nm</span>
                   <span>
@@ -1730,10 +1910,15 @@ export const ChemistryLabScreen: React.FC<ChemistryLabScreenProps> = ({
                   </span>
                   <span>770 nm</span>
                 </div>
-                <div className="relative h-4 w-full overflow-hidden rounded bg-neutral-950">
+                <div
+                  className="relative h-4 w-full overflow-hidden rounded"
+                  style={{
+                    background: 'linear-gradient(90deg, rgba(109,40,217,0.22), rgba(37,99,235,0.22), rgba(16,185,129,0.22), rgba(234,179,8,0.22), rgba(249,115,22,0.22), rgba(220,38,38,0.22))',
+                  }}
+                >
                   {wireInFlame && burnerAirOpen && (
                     <div
-                      className="absolute inset-y-0 w-1.5"
+                      className="absolute top-0 bottom-0 w-1.5"
                       style={{
                         left: `${Math.min(97, Math.max(3, ((activeFlameSalt.wavelengthNm - 400) / 380) * 100))}%`,
                         backgroundColor: activeFlameSalt.outerHex,
@@ -1933,6 +2118,19 @@ export const ChemistryLabScreen: React.FC<ChemistryLabScreenProps> = ({
                 >
                   Dip Red Litmus
                 </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next: Record<string, boolean> = {};
+                    PH_BENCH_SAMPLES.forEach((s) => { next[s.id] = true; });
+                    setTestedUniversalIds(next);
+                    logJournal('pH Bench', 'Tested All 7 Tubes', 'Compared Universal Indicator spectrum across all samples');
+                    onToast('Universal Indicator added to all 7 tubes');
+                  }}
+                  className="chem-stage-btn min-h-[40px] rounded-xl px-3 text-xs font-semibold"
+                >
+                  Test All 7 Tubes
+                </button>
               </div>
             </div>
 
@@ -1990,13 +2188,16 @@ export const ChemistryLabScreen: React.FC<ChemistryLabScreenProps> = ({
 
             <div className="chem-bench-floor -mx-5 -mb-5 grid gap-4 p-4 md:grid-cols-2">
               <div className="chem-lcd flex flex-col justify-between gap-2 p-3.5">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                    pH Electrode Probe · {selectedPhSample.label}
+                    pH Electrode · {selectedPhSample.label}
                   </span>
                   <span className="font-mono text-lg font-bold text-amber-400 tabular-nums">
                     pH {selectedPhSample.pH.toFixed(1)} · {selectedPhSample.nature}
                   </span>
+                </div>
+                <div className="font-mono text-[11px] text-slate-300 tabular-nums">
+                  [H⁺] = {Math.pow(10, -selectedPhSample.pH).toExponential(2)} M · [OH⁻] = {Math.pow(10, -(14 - selectedPhSample.pH)).toExponential(2)} M
                 </div>
                 {litmusStrip ? (
                   <div className="flex items-center gap-2.5 text-xs font-semibold text-white">

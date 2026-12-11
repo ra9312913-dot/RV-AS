@@ -48,6 +48,7 @@ import {
   type LandmarkProjection,
   type SliceAxis,
 } from '../humanBodyLab/core/HumanBodyViewer';
+import { ORGAN_SUBSTRUCTURES } from '../components/bodyAtlasFmaIndex';
 
 type SubTab = 'explorer' | 'systems' | 'inspector' | 'quiz';
 type AtlasTheme = 'dark' | 'light';
@@ -124,8 +125,9 @@ export const HumanBodyLabScreen: React.FC<HumanBodyLabScreenProps> = ({
   const [searchHighlightIdx, setSearchHighlightIdx] = useState<number>(0);
   const [systemFilter, setSystemFilter] = useState<BodySystemId | 'all'>('all');
 
-  // Pins & WebGL
-  const [landmarks, setLandmarks] = useState<LandmarkProjection[]>([]);
+  // Pins & WebGL (updated directly via DOM refs to avoid 60 FPS React tree re-renders)
+  const pinElMapRef = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const latestPinsRef = useRef<LandmarkProjection[]>([]);
   const [contextLost, setContextLost] = useState<boolean>(false);
 
   // Live 3D Quiz State
@@ -148,6 +150,34 @@ export const HumanBodyLabScreen: React.FC<HumanBodyLabScreenProps> = ({
   const currentSystem = SYSTEM_MAP[selectedOrgan.systemId];
 
   const hiddenOrganSet = useMemo(() => new Set(hiddenOrganIds), [hiddenOrganIds]);
+
+  const visiblePinSpecs = useMemo(() => {
+    if (!showLandmarks) return [];
+    return ORGANS.filter(
+      (o) => o.id !== 'skin_envelope' && sysVis[o.systemId] && !hiddenOrganSet.has(o.id)
+    );
+  }, [showLandmarks, sysVis, hiddenOrganSet]);
+
+  const applyPinTransforms = useCallback((pins: LandmarkProjection[]) => {
+    latestPinsRef.current = pins;
+    const seen = new Set<string>();
+    for (const pin of pins) {
+      seen.add(pin.id);
+      const btn = pinElMapRef.current.get(pin.id);
+      if (!btn) continue;
+      if (!pin.visible) {
+        if (btn.style.display !== 'none') btn.style.display = 'none';
+      } else {
+        if (btn.style.display !== 'inline-flex') btn.style.display = 'inline-flex';
+        btn.style.transform = `translate3d(${Math.round(pin.x)}px, ${Math.round(pin.y)}px, 0) translate(-50%, -100%)`;
+      }
+    }
+    pinElMapRef.current.forEach((btn, id) => {
+      if (!seen.has(id) && btn.style.display !== 'none') {
+        btn.style.display = 'none';
+      }
+    });
+  }, []);
 
   const organsBySystem = useMemo(() => {
     const grouped: Record<BodySystemId, OrganSpec[]> = {
@@ -285,7 +315,7 @@ export const HumanBodyLabScreen: React.FC<HumanBodyLabScreenProps> = ({
     if (subTab !== 'explorer' || !containerRef.current) return;
     const container = containerRef.current;
     const viewer = new HumanBodyViewer(container, {
-      onLandmarksUpdate: setLandmarks,
+      onLandmarksUpdate: applyPinTransforms,
       onContextLost: () => setContextLost(true),
     });
     viewer.setTheme(hbTheme);
@@ -295,17 +325,21 @@ export const HumanBodyLabScreen: React.FC<HumanBodyLabScreenProps> = ({
       viewer.dispose();
       if (viewerRef.current === viewer) viewerRef.current = null;
     };
-  }, [subTab]);
+  }, [subTab, applyPinTransforms]);
+
+  useEffect(() => {
+    applyPinTransforms(latestPinsRef.current);
+  }, [visiblePinSpecs, applyPinTransforms]);
 
   // Keep viewer callbacks fresh without recreating WebGL context
   useEffect(() => {
     viewerRef.current?.setCallbacks({
       onSelectOrgan: handleOrganPicked,
       onHoverOrgan: setHoveredOrganId,
-      onLandmarksUpdate: setLandmarks,
+      onLandmarksUpdate: applyPinTransforms,
       onContextLost: () => setContextLost(true),
     });
-  }, [handleOrganPicked]);
+  }, [handleOrganPicked, applyPinTransforms]);
 
   // Synchronize viewer state
   useEffect(() => {
@@ -778,25 +812,25 @@ export const HumanBodyLabScreen: React.FC<HumanBodyLabScreenProps> = ({
           {/* 3D Floating Landmark Pins */}
           {showLandmarks && (
             <div className="hb-pins" aria-hidden="true">
-              {landmarks.map((pin) => {
-                if (!pin.visible) return null;
-                const active = pin.id === selectedOrganId;
+              {visiblePinSpecs.map((org) => {
+                const active = org.id === selectedOrganId;
                 return (
                   <button
-                    key={pin.id}
-                    type="button"
-                    onClick={() => {
-                      const org = ORGAN_MAP[pin.id];
-                      if (org) jumpToOrganIn3D(org);
+                    key={org.id}
+                    ref={(el) => {
+                      if (el) pinElMapRef.current.set(org.id, el);
+                      else pinElMapRef.current.delete(org.id);
                     }}
+                    type="button"
+                    onClick={() => jumpToOrganIn3D(org)}
                     className={`hb-pin ${active ? 'is-active' : ''}`}
                     style={{
-                      transform: `translate(${Math.round(pin.x)}px, ${Math.round(pin.y)}px) translate(-50%, -100%)`,
+                      display: 'none',
                       opacity: active ? 1 : 0.88,
                     }}
                   >
-                    <span className="hb-pin-dot" style={{ backgroundColor: pin.color }} />
-                    <span>{pin.name}</span>
+                    <span className="hb-pin-dot" style={{ backgroundColor: org.color }} />
+                    <span>{org.name.split('(')[0].trim()}</span>
                   </button>
                 );
               })}
@@ -1220,6 +1254,43 @@ export const HumanBodyLabScreen: React.FC<HumanBodyLabScreenProps> = ({
                       <strong className="text-[var(--hb-accent-ink)]">Clinical Pearl: </strong>
                       {selectedOrgan.clinicalNotes}
                     </div>
+
+                    {(() => {
+                      const subKey =
+                        selectedOrgan.id === 'cerebrum' || selectedOrgan.id === 'cerebellum'
+                          ? 'brain'
+                          : selectedOrgan.id === 'right_lung' || selectedOrgan.id === 'left_lung'
+                          ? 'lungs'
+                          : selectedOrgan.id === 'small_intestine' || selectedOrgan.id === 'large_intestine'
+                          ? 'intestines'
+                          : selectedOrgan.id === 'ureters_bladder'
+                          ? 'bladder'
+                          : selectedOrgan.id === 'trachea_bronchi'
+                          ? 'larynx'
+                          : selectedOrgan.id;
+                      const subModel = ORGAN_SUBSTRUCTURES[subKey];
+                      if (!subModel || !subModel.structures.length) return null;
+                      return (
+                        <div className="hb-info-block space-y-1.5">
+                          <div className="font-bold text-[var(--hb-accent-ink)]">
+                            {subModel.name} Sub-Structures ({subModel.structures.length})
+                          </div>
+                          <div className="max-h-40 space-y-1 overflow-y-auto pr-1">
+                            {subModel.structures.map((st) => (
+                              <div
+                                key={st.id}
+                                className="rounded-lg border border-[var(--hb-line)] bg-[var(--hb-paper)] p-1.5 text-[11px]"
+                              >
+                                <div className="font-semibold text-[var(--hb-ink)]">
+                                  {st.label} · <span className="font-normal text-[var(--hb-mute)]">{st.group}</span>
+                                </div>
+                                <div className="text-[10.5px] text-[var(--hb-ink-2)]">{st.description}</div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })()}
                   </div>
                 ) : (
                   <div className="hb-inspector-scroll space-y-4">

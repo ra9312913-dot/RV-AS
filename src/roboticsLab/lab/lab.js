@@ -1,10 +1,11 @@
-// The Lab: a 3D workbench where boards and modules are placed, wired pin-to-pin and run.
+// The Lab: a 3D workbench where boards and modules are placed, wired pin-to-point and run.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { isLowRamDevice } from '../../utils/deviceMemory';
 import { studioEnv } from '../core/viewer.js';
 import { glowSprite } from '../core/builder.js';
-import { SHARED_THUMBS } from '../core/thumbCache.js';
+import { encodeCanvasThumb, hydrateThumbCache, setCachedThumb, SHARED_THUMBS } from '../core/thumbCache.js';
 
 const MODULE_IDS = ['led', 'rgb', 'button', 'pot', 'buzzer', 'servo', 'motor', 'motor-driver', 'battery', 'ultrasonic', 'oled', 'dht11', 'ldr', 'level-shifter'];
 const LOAD_MODULE = {
@@ -131,6 +132,8 @@ function makeBreadboard(built, strips) {
   return { group: grp, yLo, yHi, dispose() { body.geometry.dispose(); body.material.dispose(); top.geometry.dispose(); top.material.dispose(); tex.dispose(); } };
 }
 
+const FREE_BUILD_STORAGE_KEY = 'slate_robotics_freebuild_v1';
+
 class Lab {
   constructor(root, opts = {}) {
     const { boards = [] } = opts;
@@ -138,6 +141,7 @@ class Lab {
     this.moduleDefs = {}; this.missions = []; this.items = []; this.wires = []; this.uid = 1;
     this.mode = 'free'; this.mission = null; this.running = false; this.drive = new Map(); this.serial = []; this.tab = 'steps'; this.sound = true;
     this.ptrType = 'mouse'; this.touchTool = 'auto';
+    this.undoStack = []; this.paletteFilter = ''; this.missionLevelFilter = 'all'; this.lastNetVolts = new Map(); this._codeSnippets = []; this._previewStepIdx = null;
     this._dom(); this._three();
     this._boot();
   }
@@ -161,7 +165,9 @@ class Lab {
         <button class="lab-tool-btn" data-lab="fit" aria-label="Fit circuit">Fit</button>
       </div>
       <button class="lab-btn lab-primary" data-lab="run">Run</button>
+      <button class="lab-btn" data-lab="step" hidden>Next wire</button>
       <button class="lab-btn" data-lab="auto">Wire it for me</button>
+      <button class="lab-btn" data-lab="undo" hidden title="Undo last edit (Ctrl+Z)">Undo</button>
       <button class="lab-btn" data-lab="unwire">Remove wires</button>
       <button class="lab-btn" data-lab="view">Top view</button>
       <button class="lab-btn" data-lab="sound" aria-pressed="true">Sound on</button>
@@ -184,11 +190,12 @@ class Lab {
 </div>`;
     const q = (s) => this.root.querySelector(s);
     this.el = { title: q('.lab-title'), palette: q('.lab-palette'), stage: q('.lab-stage'), canvas: q('.lab-canvas'), hint: q('.lab-hint'), tip: q('.lab-tip'),
-      sel: q('.lab-seltools'), controls: q('.lab-controls'), loading: q('.lab-loading'), overlay: q('.lab-overlay'), side: q('.lab-side'), run: q('[data-lab="run"]'), view: q('[data-lab="view"]'), sound: q('[data-lab="sound"]'), auto: q('[data-lab="auto"]') };
+      sel: q('.lab-seltools'), controls: q('.lab-controls'), loading: q('.lab-loading'), overlay: q('.lab-overlay'), side: q('.lab-side'), run: q('[data-lab="run"]'), view: q('[data-lab="view"]'), sound: q('[data-lab="sound"]'), auto: q('[data-lab="auto"]'), stepBtn: q('[data-lab="step"]'), undoBtn: q('[data-lab="undo"]') };
     this.root.addEventListener('click', (e) => {
       const b = e.target.closest('[data-lab]'); if (!b || !this.root.contains(b)) return;
       const a = b.dataset.lab, v = b.dataset.v;
       if (a === 'missions') this._showMissions();
+      else if (a === 'mfilter') { this.missionLevelFilter = v || 'all'; this._showMissions(); }
       else if (a === 'tool') {
         this.touchTool = v || 'auto';
         if (this.touchTool !== 'wire' && this.touchTool !== 'auto') this._cancelWire();
@@ -207,28 +214,50 @@ class Lab {
       else if (a === 'zoom-out') this._zoomStep(1.3);
       else if (a === 'fit') this._frameAll(true);
       else if (a === 'run') this.running ? this.stop() : this.run();
-      else if (a === 'auto') this.autoWire(true);
-      else if (a === 'unwire') { this.stop(); [...this.wires].forEach(w => this.removeWire(w, true)); this._changed(); }
+      else if (a === 'auto') { this._pushUndo(); this.autoWire(true); }
+      else if (a === 'undo') this._undo();
+      else if (a === 'unwire') { if (this.wires.length) { this._pushUndo(); this.stop(); [...this.wires].forEach(w => this.removeWire(w, true)); this._changed(); } }
       else if (a === 'view') { this.topView = !this.topView; this.el.view.textContent = this.topView ? '3D view' : 'Top view'; this._frameAll(true); }
       else if (a === 'sound') { this.sound = !this.sound; b.textContent = this.sound ? 'Sound on' : 'Sound off'; b.setAttribute('aria-pressed', this.sound); if (!this.sound) this._silence(); }
       else if (a === 'full') this._toggleFull();
-      else if (a === 'add') this.addItem(v, {}, true);
+      else if (a === 'add') { this._pushUndo(); this.addItem(v, {}, true); }
       else if (a === 'mission') { this._hideOverlay(); this.loadMission(this.missions.find(m => m.id === v)); }
       else if (a === 'free') { this._hideOverlay(); this.freeBuild(); }
       else if (a === 'close-overlay') this._hideOverlay();
       else if (a === 'tab') { this.tab = v; this._renderSide(); }
-      else if (a === 'step') this.autoWire(false);
+      else if (a === 'step') { this._pushUndo(); this.autoWire(false); }
       else if (a === 'next') { const i = this.missions.indexOf(this.mission); this.loadMission(this.missions[(i + 1) % this.missions.length]); }
-      else if (a === 'rotate') this._rotateSel();
-      else if (a === 'delete') this._deleteSel();
-      else if (a === 'color') { if (this.selWire) { this.selWire.color = v; this._buildWire(this.selWire); this._selTools(); this.dirty = true; } }
+      else if (a === 'rotate') { this._pushUndo(); this._rotateSel(); }
+      else if (a === 'delete') { this._pushUndo(); this._deleteSel(); }
+      else if (a === 'color') { if (this.selWire) { this.selWire.color = v; this._buildWire(this.selWire); this._selTools(); this._saveFreeState(); this.dirty = true; } }
       else if (a === 'drive') this._setDrive(v);
-      else if (a === 'clear') { this.stop(); this.clearBench(); this._changed(); }
+      else if (a === 'clear') { this._pushUndo(); this.stop(); this.clearBench(); if (this.mode === 'free') { try { localStorage.removeItem(FREE_BUILD_STORAGE_KEY); } catch {} } this._changed(); }
+      else if (a === 'copy-code') {
+        const idx = Number(b.dataset.codeIdx || 0);
+        const src = this._codeSnippets[idx] || '';
+        if (src && navigator.clipboard?.writeText) {
+          navigator.clipboard.writeText(src).then(() => {
+            const orig = b.textContent;
+            b.textContent = 'Copied!';
+            setTimeout(() => { if (!this._disposed) b.textContent = orig; }, 1400);
+          }).catch(() => {});
+        }
+      }
     });
     this.root.addEventListener('input', (e) => {
       const t = e.target;
+      if (t.classList?.contains('lab-search')) { this.paletteFilter = t.value || ''; this._renderPaletteList(); return; }
       if (t.dataset.ctl) { const it = this.items.find(i => i.id === Number(t.dataset.ctl)); if (it) { it.state[t.dataset.key] = Number(t.value); const o = t.parentElement.querySelector('output'); if (o) o.textContent = this._fmt(Number(t.value), t.dataset.unit); this._applyState(it); } }
       if (t.dataset.duty) { const d = this.drive.get(t.dataset.duty); if (d) { d.duty = Number(t.value); this.dirty = true; } }
+    });
+    this.el.side.addEventListener('pointerover', (e) => {
+      const li = e.target.closest?.('[data-step-idx]');
+      if (!li || !this.mission) return;
+      const idx = Number(li.dataset.stepIdx);
+      if (this._previewStepIdx !== idx) { this._previewStepIdx = idx; this._targets(); }
+    });
+    this.el.side.addEventListener('pointerleave', () => {
+      if (this._previewStepIdx !== null) { this._previewStepIdx = null; this._targets(); }
     });
     const press = (e, down) => { const b = e.target.closest('[data-press]'); if (!b) return; const it = this.items.find(i => i.id === Number(b.dataset.press)); if (it) { it.state.pressed = down; b.classList.toggle('is-down', down); this._applyState(it); } };
     this.root.addEventListener('pointerdown', (e) => press(e, true));
@@ -249,11 +278,15 @@ class Lab {
 
   // ───────────────────────── three ─────────────────────────
   _three() {
-    const lowMem = typeof navigator !== 'undefined' && navigator.deviceMemory && navigator.deviceMemory <= 4;
+    const lowMem = (this.lowMem = isLowRamDevice());
     const r = this.renderer = new THREE.WebGLRenderer({ antialias: !lowMem, alpha: true, powerPreference: 'default' });
     r.setPixelRatio(Math.min(window.devicePixelRatio || 1, lowMem ? 1.0 : 1.25)); r.setClearColor(0, 0);
     r.outputColorSpace = THREE.SRGBColorSpace; r.toneMapping = THREE.NeutralToneMapping; r.toneMappingExposure = 0.96;
-    r.shadowMap.enabled = true; r.shadowMap.type = THREE.PCFSoftShadowMap;
+    r.shadowMap.enabled = true;
+    r.shadowMap.type = lowMem ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
+    r.shadowMap.autoUpdate = false;
+    r.shadowMap.needsUpdate = true;
+    this._tmpV3 = new THREE.Vector3();
     Object.assign(r.domElement.style, { display: 'block', width: '100%', height: '100%', touchAction: 'none', outline: 'none' });
     this.el.canvas.appendChild(r.domElement);
     const sc = this.scene = new THREE.Scene(); sc.environment = studioEnv(r); sc.environmentIntensity = 0.45;
@@ -293,10 +326,11 @@ class Lab {
     this._onDocPointerDown = (e) => { if (!this.root.contains(e.target)) this.focused = false; };
     this._onWindowKeyDown = (e) => {
       if (!this.focused || /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || '')) return;
+      if ((e.ctrlKey || e.metaKey) && (e.key === 'z' || e.key === 'Z')) { e.preventDefault(); this._undo(); return; }
       if (e.key === 'Escape') { if (!this.from && !this.selItem && !this.selWire && this.el.overlay.hidden && this.root.classList.contains('lab-max') && !document.fullscreenElement) this._toggleFull(false); this._hideOverlay(); this._cancelWire(); this._select(null); }
       else if (e.key === 'f' || e.key === 'F') this._toggleFull();
-      else if (e.key === 'Delete' || e.key === 'Backspace') { this._deleteSel(); e.preventDefault(); }
-      else if (e.key === 'r' || e.key === 'R') this._rotateSel();
+      else if (e.key === 'Delete' || e.key === 'Backspace') { this._pushUndo(); this._deleteSel(); e.preventDefault(); }
+      else if (e.key === 'r' || e.key === 'R') { this._pushUndo(); this._rotateSel(); }
     };
     this.root.addEventListener('pointerdown', () => { this.focused = true; });
     document.addEventListener('pointerdown', this._onDocPointerDown);
@@ -390,17 +424,35 @@ class Lab {
   }
   _def(type) { const [k, id] = type.split(':'); return k === 'board' ? this.boardDefs[id] : this.moduleDefs[id]; }
 
-  // ───────────────────────── palette thumbnails (zero-spike shared 3D renders) ─────────────────────────
+  invalidateShadows() {
+    if (this.renderer?.shadowMap?.enabled) {
+      this.renderer.shadowMap.needsUpdate = true;
+    }
+  }
+
+  // ───────────────────────── palette thumbnails (zero-spike shared 3D renders, cached in IndexedDB) ─────────────────────────
   async _makeThumbs() {
+    await hydrateThumbCache();
+    if (this._disposed) return;
     const list = [...Object.keys(this.boardDefs).map(id => 'board:' + id), ...Object.keys(this.moduleDefs).map(id => 'mod:' + id)];
+    for (const type of list) {
+      if (THUMBS.has(type)) this._paintThumb(type);
+    }
+    const stepMs = this.lowMem ? 200 : 100;
     for (const type of list) {
       if (this._disposed) return;
       if (!THUMBS.has(type)) {
-        await new Promise(r => setTimeout(r, 110));
+        await new Promise(r => setTimeout(r, stepMs));
         if (this._disposed) return;
-        if (this.dragging || this.from || this.downAt) { await new Promise(r => setTimeout(r, 450)); }
+        while (!this._disposed && (this._paused || this.dragging || this.from || this.downAt)) {
+          await new Promise(r => setTimeout(r, 380));
+        }
+        if (this._disposed) return;
         if (!THUMBS.has(type)) {
-          try { THUMBS.set(type, this._thumb(this._def(type))); } catch (e) { console.warn('lab: thumbnail failed', type, e); THUMBS.set(type, ''); }
+          try {
+            const url = this._thumb(this._def(type));
+            if (url) setCachedThumb(type, url);
+          } catch (e) { console.warn('lab: thumbnail failed', type, e); THUMBS.set(type, ''); }
         }
       }
       this._paintThumb(type);
@@ -411,7 +463,7 @@ class Lab {
     if (url && el) { el.style.backgroundImage = `url(${url})`; el.classList.add('has-img'); }
   }
   _thumb(def) {
-    const W = 180, H = 130, built = def.build({ quality: 0.3 });
+    const W = 160, H = 116, built = def.build({ quality: 0.24 });
     try { def.apply?.(built, { ...(def.defaults || {}) }); } catch {}
     const g = built.group, bb = new THREE.Box3().setFromObject(g); g.position.y -= bb.min.y; bb.setFromObject(g);
     const hide = [this.itemLayer, this.wireLayer, this.fxLayer, this.mat].map(o => [o, o.visible]); hide.forEach(([o]) => (o.visible = false));
@@ -422,12 +474,14 @@ class Lab {
     const d = R / Math.sin(Math.atan(Math.tan(cam.fov * Math.PI / 360) * Math.min(1, W / H))) * 1.04;
     cam.position.copy(c).addScaledVector(new THREE.Vector3(-0.5, 0.66, 0.74).normalize(), d); cam.lookAt(c);
     this.renderer.setPixelRatio(1); this.renderer.setSize(W, H, false);
+    this.invalidateShadows();
     this.renderer.render(this.scene, cam);
-    const url = this.renderer.domElement.toDataURL('image/png');
+    const url = encodeCanvasThumb(this.renderer.domElement);
     this.scene.remove(g); try { built.dispose(); } catch {}
     hide.forEach(([o, v]) => (o.visible = v));
     cam.position.copy(save.pos); cam.quaternion.copy(save.quat); cam.aspect = save.aspect; cam.updateProjectionMatrix();
     this.renderer.setPixelRatio(save.pr); this.renderer.setSize(this.W, this.H, false);
+    this.invalidateShadows();
     this.renderer.render(this.scene, cam); this.dirty = true;
     return url;
   }
@@ -436,7 +490,7 @@ class Lab {
   addItem(type, { ref, x, y, rot = 0, opts } = {}, user = false) {
     const def = this._def(type); if (!def) return null;
     const [kind, id] = type.split(':');
-    let built; try { built = def.build({ quality: 0.55, ...(opts || {}) }); } catch (e) { console.error('lab: build failed', type, e); return null; }
+    let built; try { built = def.build({ quality: this.lowMem ? 0.38 : 0.55, ...(opts || {}) }); } catch (e) { console.error('lab: build failed', type, e); return null; }
     const lab = kind === 'board' ? (BOARD_LAB[id] || { plug: 'socket', logic: 5 }) : { plug: def.plug || 'post', logic: null };
     const holder = new THREE.Group(), g = built.group;
     const bb = new THREE.Box3().setFromObject(g);
@@ -480,6 +534,11 @@ class Lab {
     item.x = lim(x, this.matW / 2 - 12); item.y = lim(y, this.matH / 2 - 12); item.rot = rot;
     item.holder.position.set(item.x, 0, -item.y); item.holder.rotation.y = rot * Math.PI / 180; item.holder.updateMatrixWorld(true);
     for (const w of this.wires) if (w.a.item === item || w.b.item === item) this._buildWire(w);
+    const now = performance.now();
+    if (!this.dragging || now - (this._lastDragShadow || 0) >= 140) {
+      this._lastDragShadow = now;
+      this.invalidateShadows();
+    }
     this.dirty = true;
   }
   _surfaceY(item, pin) {
@@ -596,22 +655,73 @@ class Lab {
     }
     this.erc = out;
   }
+  _snapshot() {
+    return {
+      items: this.items.map(it => ({ type: it.type, ref: it.ref, x: Math.round(it.x * 10) / 10, y: Math.round(it.y * 10) / 10, rot: it.rot })),
+      wires: this.wires.map(w => ({ ra: w.a.item.ref, na: w.a.name, rb: w.b.item.ref, nb: w.b.name, color: w.color })),
+    };
+  }
+  _pushUndo() {
+    this.undoStack.push(this._snapshot());
+    if (this.undoStack.length > 25) this.undoStack.shift();
+    if (this.el.undoBtn) this.el.undoBtn.hidden = false;
+  }
+  _restoreSnapshot(snap) {
+    if (!snap) return;
+    this.stop(); this.clearBench();
+    for (const p of snap.items || []) this.addItem(p.type, p);
+    for (const w of snap.wires || []) {
+      const a = this._findPins(w.ra, w.na)[0], b = this._findPins(w.rb, w.nb)[0];
+      if (a && b) this.addWire(a, b, w.color);
+    }
+    this._changed();
+  }
+  _undo() {
+    if (!this.undoStack.length) { this._hint('Nothing to undo.'); return; }
+    const snap = this.undoStack.pop();
+    this._restoreSnapshot(snap);
+    this._hint('Undid last bench change.');
+  }
+  _saveFreeState() {
+    if (this.mode !== 'free') return;
+    try { localStorage.setItem(FREE_BUILD_STORAGE_KEY, JSON.stringify(this._snapshot())); } catch {}
+  }
   _changed() {
     this._nets(); this._erc();
     if (this.mission) { this.done = this.mission.wires.map(w => this._wireDone(w)); if (this.running && !this.done.every(Boolean)) this.stop(); if (!this.wiredSent && this.done.length && this.done.every(Boolean)) { this.wiredSent = true; emit({ k: 'mission', l: this.mission.id, i: 1 }); } }
+    else this._saveFreeState();
     const bad = (this.erc || []).length; if (bad > (this.ercSeen || 0)) emit({ k: 'erc', l: this.erc.some(e => e.sev === 'err') ? 'err' : 'warn' }); this.ercSeen = bad;
-    this._renderSide(); this._renderControls(); this._targets(); this._bar(); this.dirty = true;
+    this._renderSide(); this._renderControls(); this._targets(); this._bar(); this.invalidateShadows(); this.dirty = true;
   }
 
   // ───────────────────────── modes ─────────────────────────
-  freeBuild() {
+  freeBuild(restore = true) {
     this.stop(); this.clearBench(); this.mode = 'free'; this.mission = null; this.tab = 'steps';
+    this.undoStack = [];
     this.el.title.textContent = 'Free build'; emit({ k: 'lab', l: 'free' });
-    this._changed(); this._frameAll(false); this._hint('Pick boards and parts on the left, then click a pin to start a wire.');
+    let restored = false;
+    if (restore) {
+      try {
+        const raw = localStorage.getItem(FREE_BUILD_STORAGE_KEY);
+        if (raw) {
+          const snap = JSON.parse(raw);
+          if (Array.isArray(snap?.items) && snap.items.length) {
+            for (const p of snap.items) if (this._def(p.type)) this.addItem(p.type, p);
+            for (const w of snap.wires || []) {
+              const a = this._findPins(w.ra, w.na)[0], b = this._findPins(w.rb, w.nb)[0];
+              if (a && b) this.addWire(a, b, w.color);
+            }
+            restored = true;
+          }
+        }
+      } catch {}
+    }
+    this._changed(); this._frameAll(false);
+    this._hint(restored ? 'Restored your saved Free Build bench. Add parts or click Run.' : 'Pick boards and parts on the left, then click a pin to start a wire.');
   }
   loadMission(m) {
     if (!m) return this.freeBuild();
-    this.stop(); this.clearBench(); this.mode = 'mission'; this.mission = m; this.tab = 'steps'; this.wiredSent = false; emit({ k: 'mission', l: m.id, i: 0 });
+    this.stop(); this.clearBench(); this.mode = 'mission'; this.mission = m; this.tab = 'steps'; this.wiredSent = false; this.undoStack = []; emit({ k: 'mission', l: m.id, i: 0 });
     this.el.title.innerHTML = `<b>${esc(m.title)}</b> <span>${esc(m.level || '')}${m.minutes ? ' · ' + m.minutes + ' min' : ''}</span>`;
     for (const p of m.parts) this.addItem(p.type, p);
     this._changed(); this._frameAll(false); this._hint('Click a glowing pin, then the pin it should connect to.');
@@ -632,7 +742,9 @@ class Lab {
   _targets() {
     const t = this.targets; t.forEach(g => (g.visible = false));
     if (!this.mission || this.running) return;
-    const i = this.done.findIndex(d => !d); this.stepIdx = i; if (i < 0) return;
+    const nextIdx = this.done.findIndex(d => !d); this.stepIdx = nextIdx;
+    const i = this._previewStepIdx != null && this.mission.wires[this._previewStepIdx] ? this._previewStepIdx : nextIdx;
+    if (i < 0) return;
     const s = this.mission.wires[i];
     [s.a, s.b].forEach((ref, k) => {
       const [r, n] = this._split(ref), pin = this._findPins(r, n)[0]; if (!pin) return;
@@ -726,6 +838,7 @@ class Lab {
       if (it.defId === 'oled') { const ok = get(it, 'VCC') > 2 && gnd === 0, bus = pinOf(it, 'SDA') && this.nets.get(this.netOf(pinOf(it, 'SDA'))).some(p => p.item.kind === 'board') && this.nets.get(this.netOf(pinOf(it, 'SCL'))).some(p => p.item.kind === 'board'); const lines = !ok ? [] : bus ? ['SSD1306 128x64', 'I2C addr 0x3C', 'bus: OK'] : ['SSD1306 128x64', 'no I2C bus yet']; if (JSON.stringify(s.lines) !== JSON.stringify(lines)) { s.lines = lines; ch = true; } }
       if (ch) this._applyState(it);
     }
+    this.lastNetVolts = lv;
   }
 
   // ───────────────────────── pointer ─────────────────────────
@@ -768,7 +881,7 @@ class Lab {
     else if (h.item && (allowDrag || (this.running && h.item.def.interact === 'press'))) {
       const press = this.running && h.item.def.interact === 'press';
       if (press) { h.item.state.pressed = true; this._applyState(h.item); this.pressing = h.item; }
-      else { this._select(h.item); const bp = this._benchPoint(0); if (bp) this.dragging = { item: h.item, dx: h.item.x - bp.x, dy: h.item.y + bp.z }; }
+      else { this._select(h.item); const bp = this._benchPoint(0); if (bp) this.dragging = { item: h.item, dx: h.item.x - bp.x, dy: h.item.y + bp.z, snap: this._snapshot() }; }
     }
     try { this.renderer.domElement.setPointerCapture(e.pointerId); } catch {}
   }
@@ -778,8 +891,12 @@ class Lab {
     if (this.downAt && Math.hypot(e.clientX - this.downAt.x, e.clientY - this.downAt.y) > deadzone) this.downAt.moved = true;
     if (this.dragging && this.downAt?.moved) { const bp = this._benchPoint(0); if (bp) { this._place(this.dragging.item, bp.x + this.dragging.dx, -bp.z + this.dragging.dy); this._selTools(); this._targets(); } return; }
     if (e.buttons && !this.from) return;
+    const now = performance.now();
+    const cooldown = this.from ? 24 : (this.lowMem ? 60 : 28);
+    if (now - (this._lastMoveHitAt || 0) < cooldown) return;
+    this._lastMoveHitAt = now;
     const h = this._hit(); this.hover = h;
-    if (h.pin) { const P = this._plug(h.pin, 0); this.ring.position.copy(P.p).add(new THREE.Vector3(0, h.pin.style === 'post' ? 7 : 1, 0)); this.ring.visible = true; this._tip(h.pin); }
+    if (h.pin) { const P = this._plug(h.pin, 0); this.ring.position.copy(P.p).add(this._tmpV3.set(0, h.pin.style === 'post' ? 7 : 1, 0)); this.ring.visible = true; this._tip(h.pin); }
     else { this.ring.visible = false; this._tip(h.item && !this.from ? { item: h.item } : null); }
     this.renderer.domElement.style.cursor = this.touchTool === 'orbit' ? 'grab' : h.pin ? 'crosshair' : h.item ? (this.running && h.item.def.interact === 'press' ? 'pointer' : 'grab') : h.wire ? 'pointer' : '';
     if (this.from) this._rubber(h.pin);
@@ -789,11 +906,11 @@ class Lab {
     this.controls.enabled = true; const d = this.downAt; this.downAt = null;
     try { this.renderer.domElement.releasePointerCapture(e.pointerId); } catch {}
     if (this.pressing) { this.pressing.state.pressed = false; this._applyState(this.pressing); this.pressing = null; return; }
-    if (this.dragging) { const moved = d?.moved; this.dragging = null; if (moved) { this._changed(); return; } }
+    if (this.dragging) { const moved = d?.moved, dragSnap = this.dragging.snap; this.dragging = null; this.invalidateShadows(); if (moved) { if (dragSnap) { this.undoStack.push(dragSnap); if (this.undoStack.length > 25) this.undoStack.shift(); } this._changed(); return; } }
     if (!d) return;
     this._setPtr(e); const h = this._hit();
     if (this.from) {
-      if (h.pin && h.pin !== this.from) { const w = this.addWire(this.from, h.pin); this._cancelWire(); if (w) { emit({ k: 'wire', l: this.mission ? this.mission.id : 'free' }); this._changed(); this._hint('Connected. Click another pin to add the next wire.'); } }
+      if (h.pin && h.pin !== this.from) { const preSnap = this._snapshot(); const w = this.addWire(this.from, h.pin); this._cancelWire(); if (w) { this.undoStack.push(preSnap); if (this.undoStack.length > 25) this.undoStack.shift(); emit({ k: 'wire', l: this.mission ? this.mission.id : 'free' }); this._changed(); this._hint('Connected. Click another pin to add the next wire.'); } }
       else if (h.pin === this.from && !d.started && !d.moved) this._cancelWire();
       else if (!h.pin && !d.moved && !d.started) this._cancelWire();
       else if (!h.pin && d.started && d.moved) this._cancelWire();
@@ -801,15 +918,18 @@ class Lab {
     }
     if (!d.moved) { if (h.wire) this._select(null, h.wire); else if (!h.item) this._select(null); }
   }
-  _startWire(pin) { if (this.running) this.stop(); this.from = pin; this.selPin = pin; const P = this._plug(pin, 0); this.fromRing.position.copy(P.p).add(new THREE.Vector3(0, pin.style === 'post' ? 7 : 1, 0)); this.fromRing.visible = true; this._select(null); this.tabPin = true; this._renderSide(); this._hint(`${pin.item.name} · ${pin.name} selected. Click the pin to connect it to (Esc to cancel).`); }
+  _startWire(pin) { if (this.running) this.stop(); this.from = pin; this.selPin = pin; const P = this._plug(pin, 0); this.fromRing.position.copy(P.p).add(this._tmpV3.set(0, pin.style === 'post' ? 7 : 1, 0)); this.fromRing.visible = true; this._select(null); this.tabPin = true; this._renderSide(); this._hint(`${pin.item.name} · ${pin.name} selected. Click the pin to connect it to (Esc to cancel).`); }
   _cancelWire() { this.from = null; this.fromRing.visible = false; for (const c of [...this.rubber.children]) { this.rubber.remove(c); c.geometry.dispose(); } this.dirty = true; }
   _rubber(toPin) {
+    const now = performance.now();
+    if (!toPin && now - (this._lastRubberAt || 0) < 30) return;
+    this._lastRubberAt = now;
     for (const c of [...this.rubber.children]) { this.rubber.remove(c); c.geometry.dispose(); }
     const A = this._plug(this.from, 0), a = A.p.clone().addScaledVector(A.dir, A.len);
     let b; if (toPin) { const B = this._plug(toPin, 0); b = B.p.clone().addScaledVector(B.dir, B.len); } else { b = this._benchPoint(22) || a.clone(); }
     const L = Math.max(14, Math.min(60, a.distanceTo(b) * 0.42)), up = new THREE.Vector3(0, 1, 0);
     const curve = new THREE.CubicBezierCurve3(a, a.clone().addScaledVector(up, L), b.clone().addScaledVector(up, toPin ? L : L * 0.4), b);
-    const m = new THREE.Mesh(new THREE.TubeGeometry(curve, 28, 0.7, 6), (this.rubberMat ||= new THREE.MeshStandardMaterial({ color: 0xff6a2b, roughness: 0.4, transparent: true, opacity: 0.85 })));
+    const m = new THREE.Mesh(new THREE.TubeGeometry(curve, this.lowMem ? 18 : 28, 0.7, 6), (this.rubberMat ||= new THREE.MeshStandardMaterial({ color: 0xff6a2b, roughness: 0.4, transparent: true, opacity: 0.85 })));
     m.raycast = () => {}; this.rubber.add(m);
   }
   _select(item, wire = null) {
@@ -859,13 +979,33 @@ class Lab {
     const ready = !this.mission || this.done.every(Boolean);
     this.el.run.textContent = this.running ? 'Stop' : 'Run'; this.el.run.classList.toggle('is-ready', ready && !this.running); this.el.run.classList.toggle('is-stop', this.running);
     this.el.auto.hidden = !this.mission || ready;
+    if (this.el.stepBtn) this.el.stepBtn.hidden = !this.mission || ready;
+    if (this.el.undoBtn) this.el.undoBtn.hidden = this.undoStack.length === 0;
   }
   _renderPalette() {
+    this.el.palette.innerHTML = `<div class="lab-search-wrap"><input type="search" class="lab-search" placeholder="Search boards & parts…" value="${esc(this.paletteFilter || '')}" aria-label="Search boards and modules"></div><div class="lab-palette-list"></div>`;
+    this._renderPaletteList();
+  }
+  _renderPaletteList() {
+    const container = this.el.palette.querySelector('.lab-palette-list');
+    if (!container) return;
+    const q = (this.paletteFilter || '').trim().toLowerCase();
+    const match = (name, sub, cat) => !q || `${name} ${sub} ${cat}`.toLowerCase().includes(q);
     const cats = {}; for (const m of Object.values(this.moduleDefs)) (cats[m.category || 'Modules'] ||= []).push(m);
     const card = (type, name, sub, color) => `<button class="lab-part" data-lab="add" data-v="${type}"><i style="--c:${color}"></i><span><b>${esc(name)}</b><small>${esc(sub || '')}</small></span></button>`;
     const order = ['Outputs', 'Inputs', 'Sensors', 'Actuators', 'Power', 'Interface'];
-    this.el.palette.innerHTML = `<h4>Boards</h4>${Object.values(this.boardDefs).map(b => card('board:' + b.id, b.name, (b.compare?.logic || '') + ' logic', b.accent || '#888')).join('')}` +
-      Object.keys(cats).sort((a, b) => (order.indexOf(a) + 99) % 99 - (order.indexOf(b) + 99) % 99).map(c => `<h4>${esc(c)}</h4>${cats[c].map(m => card('mod:' + m.id, m.name, m.blurb, '#b9ad94')).join('')}`).join('') +
+    const boardsHtml = Object.values(this.boardDefs)
+      .filter(b => match(b.name, (b.compare?.logic || '') + ' logic', 'Boards'))
+      .map(b => card('board:' + b.id, b.name, (b.compare?.logic || '') + ' logic', b.accent || '#888'))
+      .join('');
+    const modsHtml = Object.keys(cats)
+      .sort((a, b) => (order.indexOf(a) + 99) % 99 - (order.indexOf(b) + 99) % 99)
+      .map(c => {
+        const list = cats[c].filter(m => match(m.name, m.blurb || '', c));
+        return list.length ? `<h4>${esc(c)}</h4>${list.map(m => card('mod:' + m.id, m.name, m.blurb, '#b9ad94')).join('')}` : '';
+      }).join('');
+    container.innerHTML = (boardsHtml ? `<h4>Boards</h4>${boardsHtml}` : '') + modsHtml +
+      (!boardsHtml && !modsHtml ? `<p class="lab-muted">No parts match “${esc(q)}”.</p>` : '') +
       `<button class="lab-btn lab-clear" data-lab="clear">Clear the bench</button>`;
     for (const type of THUMBS.keys()) this._paintThumb(type);
   }
@@ -881,8 +1021,19 @@ class Lab {
   }
   _code(code) {
     const list = Array.isArray(code) ? code : code ? [code] : [];
+    this._codeSnippets = list.map(c => c.src || '');
     const hl = (src) => esc(src).replace(/(\/\/[^\n]*|#[^\n]*)/g, '<i>$1</i>').replace(/\b(void|int|float|const|if|else|for|while|return|def|import|from|True|False|HIGH|LOW|OUTPUT|INPUT|INPUT_PULLUP|long|unsigned|bool|char|byte|in|and|or|not|None|try|except)\b(?![^<]*<\/i>)/g, '<b>$1</b>');
-    return list.map(c => `${c.title ? `<h6>${esc(c.title)}</h6>` : ''}<pre class="lab-code">${hl(c.src || '')}</pre>`).join('') || '<p class="lab-muted">No code for this one.</p>';
+    return list.map((c, idx) => `<div class="lab-code-head"><h6>${esc(c.title || 'Sketch')}</h6><button type="button" class="lab-code-copy" data-lab="copy-code" data-code-idx="${idx}">Copy code</button></div><pre class="lab-code">${hl(c.src || '')}</pre>`).join('') || '<p class="lab-muted">No code for this one.</p>';
+  }
+  _pinLiveBadge(pin) {
+    if (!pin) return '';
+    let v = this.running && this.lastNetVolts ? this.lastNetVolts.get(this.netOf?.(pin)) : pinVolts(pin);
+    if (v == null && pin.item.kind === 'board' && this.drive.get(pin.key)) {
+      const d = this.drive.get(pin.key), base = pin.item.lab.logic || 5;
+      v = d.mode === 'high' ? base : d.mode === 'low' ? 0 : d.mode === 'pwm' ? base * d.duty : null;
+    }
+    const label = v == null ? 'Floating / Signal' : v === 0 ? '0.00 V · GND / LOW' : `${v.toFixed(2)} V · HIGH`;
+    return `<div class="lab-pin__live"><span>Telemetry</span><em>${label}</em></div>`;
   }
   _renderSide() {
     const m = this.mission, el = this.el.side, tabs = m ? [['steps', 'Steps'], ['code', 'Code'], ['serial', 'Serial']] : [['steps', 'Bench'], ['serial', 'Serial']];
@@ -891,12 +1042,12 @@ class Lab {
     const erc = (this.erc || []).map(e => `<p class="lab-erc ${e.sev}">${esc(e.msg)}</p>`).join('');
     const pin = this.selPin && this.items.includes(this.selPin.item) ? this.selPin : null;
     const pinCard = pin ? (() => { const d = this.drive.get(pin.key), gp = pin.item.kind === 'board' && !['pwr', 'gnd', 'nc'].includes(pin.kind);
-      return `<div class="lab-pin"><b class="k-${pin.kind}">${esc(pin.name)}</b><span>${esc(pin.item.name)}</span><p>${esc(pin.fn || '')}</p>${gp && !m ? `<div class="lab-drive"><small>Drive this pin</small>${[['off', 'Off'], ['high', 'HIGH'], ['low', 'LOW'], ['blink', 'Blink'], ['pwm', 'PWM']].map(([k, t]) => `<button data-lab="drive" data-v="${k}" class="${(d?.mode || 'off') === k ? 'on' : ''}">${t}</button>`).join('')}${d?.mode === 'pwm' ? `<input type="range" min="0" max="1" step="0.01" value="${d.duty}" data-duty="${pin.key}">` : ''}</div>` : ''}</div>`; })() : '';
+      return `<div class="lab-pin"><b class="k-${pin.kind}">${esc(pin.name)}</b><span>${esc(pin.item.name)}</span><p>${esc(pin.fn || '')}</p>${this._pinLiveBadge(pin)}${gp && !m ? `<div class="lab-drive"><small>Drive this pin</small>${[['off', 'Off'], ['high', 'HIGH'], ['low', 'LOW'], ['blink', 'Blink'], ['pwm', 'PWM']].map(([k, t]) => `<button data-lab="drive" data-v="${k}" class="${(d?.mode || 'off') === k ? 'on' : ''}">${t}</button>`).join('')}${d?.mode === 'pwm' ? `<input type="range" min="0" max="1" step="0.01" value="${d.duty}" data-duty="${pin.key}">` : ''}</div>` : ''}</div>`; })() : '';
     if (this.tab === 'steps' && m) {
       const cur = this.done.findIndex(d => !d), all = cur < 0;
       h += `<p class="lab-goal">${esc(m.goal)}</p><p class="lab-intro">${esc(m.intro || '')}</p>${erc}<ol class="lab-steps">` + m.wires.map((w, i) => {
         const [ra, na] = this._split(w.a), [rb, nb] = this._split(w.b), A = this.items.find(x => x.ref === ra), B = this.items.find(x => x.ref === rb);
-        return `<li class="${this.done[i] ? 'done' : i === cur ? 'cur' : ''}"><span class="dot" style="--c:${WIRE[w.color] || '#999'}"></span><div><b>${esc(A?.name || ra)} <em>${esc(na)}</em> → ${esc(B?.name || rb)} <em>${esc(nb)}</em></b>${i === cur || this.done[i] ? `<p>${esc(w.why || '')}</p>` : ''}${i === cur ? `<button class="lab-link" data-lab="step">Show me</button>` : ''}</div></li>`;
+        return `<li data-step-idx="${i}" class="${this.done[i] ? 'done' : i === cur ? 'cur' : ''}"><span class="dot" style="--c:${WIRE[w.color] || '#999'}"></span><div><b>${esc(A?.name || ra)} <em>${esc(na)}</em> → ${esc(B?.name || rb)} <em>${esc(nb)}</em></b>${i === cur || this.done[i] ? `<p>${esc(w.why || '')}</p>` : ''}${i === cur ? `<button class="lab-link" data-lab="step">Show me</button>` : ''}</div></li>`;
       }).join('') + `</ol>`;
       if (all) h += this.running ? (this.success ? `<div class="lab-success"><b>It works.</b><p>${esc(m.success || '')}</p>${m.watch ? `<p><em>Try:</em> ${esc(m.watch)}</p>` : ''}<button class="lab-btn lab-primary" data-lab="next">Next mission</button></div>` : `<p class="lab-muted">Running…</p>`) : `<div class="lab-ready"><b>Wiring complete.</b><p>Press Run to power it up.</p><button class="lab-btn lab-primary" data-lab="run">Run</button></div>`;
       if (m.learn?.length) h += `<h6>What you learn</h6><ul class="lab-learn">${m.learn.map(x => `<li>${esc(x)}</li>`).join('')}</ul>`;
@@ -912,18 +1063,31 @@ class Lab {
   }
   _showMissions() {
     const o = this.el.overlay; o.hidden = false;
+    const f = (this.missionLevelFilter || 'all').toLowerCase();
+    const list = f === 'all' ? this.missions : this.missions.filter(m => (m.level || '').toLowerCase() === f);
     const names = (m) => m.parts.filter(p => p.type.startsWith('board:')).map(p => this._def(p.type).name).join(' + ');
-    o.innerHTML = `<div class="lab-sheet"><header><h3>Missions</h3><button class="lab-btn" data-lab="close-overlay">Close</button></header><div class="lab-grid">` +
-      this.missions.map((m, i) => `<button class="lab-card${m === this.mission ? ' on' : ''}" data-lab="mission" data-v="${m.id}"><small>${String(i + 1).padStart(2, '0')} · ${esc(m.level || '')}${m.minutes ? ' · ' + m.minutes + ' min' : ''}</small><b>${esc(m.title)}</b><span>${esc(m.goal)}</span><em>${esc(names(m))}</em></button>`).join('') +
-      `<button class="lab-card lab-free" data-lab="free"><small>Sandbox</small><b>Free build</b><span>An empty bench. Any boards, any parts, your own wiring.</span><em>All 8 boards</em></button></div></div>`;
+    const filters = ['all', 'beginner', 'intermediate', 'advanced'];
+    o.innerHTML = `<div class="lab-sheet"><header><h3>Missions</h3><button class="lab-btn" data-lab="close-overlay">Close</button></header>` +
+      `<div class="lab-mfilter">${filters.map(lv => `<button class="${f === lv ? 'on' : ''}" data-lab="mfilter" data-v="${lv}">${lv === 'all' ? 'All (' + this.missions.length + ')' : lv[0].toUpperCase() + lv.slice(1)}</button>`).join('')}</div>` +
+      `<div class="lab-grid">` +
+      list.map((m) => `<button class="lab-card${m === this.mission ? ' on' : ''}" data-lab="mission" data-v="${m.id}"><small>${String(this.missions.indexOf(m) + 1).padStart(2, '0')} · ${esc(m.level || '')}${m.minutes ? ' · ' + m.minutes + ' min' : ''}</small><b>${esc(m.title)}</b><span>${esc(m.goal)}</span><em>${esc(names(m))}</em></button>`).join('') +
+      `<button class="lab-card lab-free" data-lab="free"><small>Sandbox</small><b>Free build</b><span>An empty bench. Any boards, any parts, your own wiring (auto-saved).</span><em>All 8 boards</em></button></div></div>`;
   }
   _hideOverlay() { this.el.overlay.hidden = true; }
 
   // ───────────────────────── frame ─────────────────────────
   _frame(now) {
     const dt = Math.min(0.1, (now - this.clock) / 1000); this.clock = now;
-    if (this.camAnim) { const a = this.camAnim, k = Math.min(1, (now - a.s) / 700), e = k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2; this.camera.position.lerpVectors(a.p0, a.p1, e); this.controls.target.lerpVectors(a.t0, a.t1, e); this.camera.lookAt(this.controls.target); if (k >= 1) this.camAnim = null; this.dirty = true; }
-    else this.controls.update();
+    let interactive = !!(this.camAnim || this.dragging || this.from);
+    if (this.camAnim) {
+      const a = this.camAnim, k = Math.min(1, (now - a.s) / 700), e = k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2;
+      this.camera.position.lerpVectors(a.p0, a.p1, e); this.controls.target.lerpVectors(a.t0, a.t1, e); this.camera.lookAt(this.controls.target);
+      if (k >= 1) this.camAnim = null;
+      this.dirty = true;
+    } else if (this.controls.update()) {
+      this.dirty = true;
+      interactive = true;
+    }
     if (this.running) {
       this.simT += dt;
       if (this.sim) {
@@ -932,14 +1096,41 @@ class Lab {
       } else this._freeTick(this.simT);
       for (const it of this.items) if (it.def.tick) { try { it.def.tick(it.built, it.state, dt); } catch {} }
       if (this.serialDirty && this.tab === 'serial') { this.serialDirty = false; this._renderSide(); }
+      else if (!this.mission && this.selPin && this.tab === 'steps' && now - (this._lastPinHudAt || 0) >= 240) {
+        this._lastPinHudAt = now;
+        const liveEl = this.el.side.querySelector('.lab-pin__live em');
+        if (liveEl) {
+          const v = this.lastNetVolts?.get(this.netOf?.(this.selPin));
+          liveEl.textContent = v == null ? 'Floating / Signal' : v === 0 ? '0.00 V · GND / LOW' : `${v.toFixed(2)} V · HIGH`;
+        }
+      }
       this.dirty = true;
     }
     const vis = this.targets.some(g => g.visible);
-    if (vis) { const s = 1 + 0.18 * Math.sin(now / 190); for (const g of this.targets) if (g.visible) { g.userData.rg.scale.set(9 * s, 9 * s, 1); const lb = g.userData.lb, d = this.camera.position.distanceTo(g.position) * 0.03; lb.scale.set(d * (lb.userData.aspect || 2), d, 1); lb.position.y = 3 + d * 0.3; } this.dirty = true; }
-    const d2 = this.camera.position.distanceTo(this.controls.target) * 0.012; this.ring.scale.set(d2, d2, 1); this.fromRing.scale.set(d2, d2, 1);
-    if (!this.dirty) return; this.dirty = false;
+    const passiveDue = !this.lowMem || interactive || now - (this._lastRenderAt || 0) >= 33;
+    if (vis && passiveDue) {
+      const s = 1 + 0.18 * Math.sin(now / 190);
+      for (const g of this.targets) if (g.visible) {
+        g.userData.rg.scale.set(9 * s, 9 * s, 1);
+        const lb = g.userData.lb, d = this.camera.position.distanceTo(g.position) * 0.03;
+        lb.scale.set(d * (lb.userData.aspect || 2), d, 1); lb.position.y = 3 + d * 0.3;
+      }
+      this.dirty = true;
+    }
+    const d2 = this.camera.position.distanceTo(this.controls.target) * 0.012;
+    this.ring.scale.set(d2, d2, 1); this.fromRing.scale.set(d2, d2, 1);
+    if (!this.dirty || !passiveDue) return;
+    this.dirty = false;
+    this._lastRenderAt = now;
     this.renderer.render(this.scene, this.camera);
-    if (this.selItem || this.selWire) { const p = this.selItem ? new THREE.Vector3(this.selItem.x, 30, -this.selItem.y) : this.selWire.group.children[2]?.geometry.boundingSphere?.center.clone() || new THREE.Vector3(); p.project(this.camera); this.el.sel.style.left = (p.x * 0.5 + 0.5) * this.W + 'px'; this.el.sel.style.top = Math.max(8, (-p.y * 0.5 + 0.5) * this.H - 46) + 'px'; }
+    if (this.selItem || this.selWire) {
+      const p = this.selItem
+        ? this._tmpV3.set(this.selItem.x, 30, -this.selItem.y)
+        : this._tmpV3.copy(this.selWire.group.children[2]?.geometry.boundingSphere?.center || this._tmpV3.set(0, 0, 0));
+      p.project(this.camera);
+      this.el.sel.style.left = (p.x * 0.5 + 0.5) * this.W + 'px';
+      this.el.sel.style.top = Math.max(8, (-p.y * 0.5 + 0.5) * this.H - 46) + 'px';
+    }
   }
 
   dispose() {

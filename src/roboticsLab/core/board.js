@@ -134,12 +134,14 @@ export class Board {
       HOLE = tri('#0d0906', 0, 0.9, 0), SILK = tri(th.silk, 152, 0.78, 0), OPEN = tri(th.base, 70, 0.5, 0);
 
     each(POUR, g => g.fillRect(0, 0, this.w, this.h));
-    // mottled solder mask
-    { const n = mk(64, 64), ng = n.getContext('2d'); const id = ng.createImageData(64, 64);
+    // mottled solder mask (skip random pixel noise pass on compact quality builds)
+    if (q > 0.4) {
+      const n = mk(64, 64), ng = n.getContext('2d'); const id = ng.createImageData(64, 64);
       for (let i = 0; i < id.data.length; i += 4) { const v = Math.random() * 255; id.data[i] = id.data[i + 1] = id.data[i + 2] = v; id.data[i + 3] = 14; }
       ng.putImageData(id, 0, 0); const g = cx[0]; g.save(); g.setTransform(1, 0, 0, 1, 0, 0);
       if (g.createPattern) { g.fillStyle = g.createPattern(n, 'repeat'); g.fillRect(0, 0, W, H); } g.restore();
-      n.width = 0; n.height = 0; }
+      n.width = 0; n.height = 0;
+    }
     for (const k of L.keep) each(BASE, g => { g.save(); g.translate(k.x, k.y); g.rotate(k.rot * DEG); g.fillRect(-k.w / 2, -k.h / 2, k.w, k.h); g.restore(); });
     const stroke = (g, pts, w) => { g.lineWidth = w; g.beginPath(); pts.forEach((p, i) => i ? g.lineTo(p[0], p[1]) : g.moveTo(p[0], p[1])); g.stroke(); };
     for (const t of L.traces) each(BASE, g => stroke(g, t.pts, t.w + 0.44));
@@ -177,7 +179,7 @@ export class Board {
         g.restore();
       });
     }
-    const tex = cv.map((c, i) => { const t = new THREE.CanvasTexture(c); if (!i) t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 2; return t; });
+    const tex = cv.map((c, i) => { const t = new THREE.CanvasTexture(c); if (!i) t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = q <= 0.4 ? 1 : 2; return t; });
     return new THREE.MeshStandardMaterial({
       map: tex[0], bumpMap: tex[1], bumpScale: 1.6, roughnessMap: tex[2], metalnessMap: tex[2], roughness: 1, metalness: 1,
       side: bottom ? THREE.BackSide : THREE.FrontSide,
@@ -187,13 +189,14 @@ export class Board {
   /** Paint textures, build the PCB mesh, compute part bounds. Call once, last. */
   finish() {
     const { w, h, t } = this, shape = this._shape();
-    const face = new THREE.ShapeGeometry(shape, 24); face.rotateX(-Math.PI / 2);
+    const curveSeg = this.quality <= 0.4 ? 14 : 24;
+    const face = new THREE.ShapeGeometry(shape, curveSeg); face.rotateX(-Math.PI / 2);
     const pos = face.attributes.position, uv = face.attributes.uv;
     for (let i = 0; i < pos.count; i++) uv.setXY(i, (pos.getX(i) + w / 2) / w, (-pos.getZ(i) + h / 2) / h);
     face.computeVertexNormals();
     const top = new THREE.Mesh(face, this._paint('top')); top.receiveShadow = true; top.name = 'pcb-top';
     const bot = new THREE.Mesh(face, this._paint('bottom')); bot.position.y = -t; bot.receiveShadow = true; bot.name = 'pcb-bottom';
-    const body = new THREE.ExtrudeGeometry(shape, { depth: t, bevelEnabled: false, curveSegments: 24 });
+    const body = new THREE.ExtrudeGeometry(shape, { depth: t, bevelEnabled: false, curveSegments: curveSeg });
     body.rotateX(-Math.PI / 2); body.translate(0, -t, 0);
     const edgeMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(this.theme.edge).lerp(new THREE.Color(this.theme.pour), 0.45), roughness: 0.6 });
     const hidden = new THREE.MeshBasicMaterial({ visible: false });

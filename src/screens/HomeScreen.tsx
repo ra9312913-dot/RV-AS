@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  Aperture,
   Atom,
   BookOpen,
   BookText,
@@ -10,12 +11,16 @@ import {
   Code2,
   Compass,
   Cpu,
+  Feather,
   FlaskConical,
+  Gauge,
+  Hexagon,
   LineChart,
   Microscope,
   PenTool,
   Search,
   Settings as SettingsIcon,
+  Sigma,
   TestTube2,
 } from 'lucide-react';
 import type { AppSettings, RouteEntry, Subject } from '../types';
@@ -91,6 +96,13 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       route: { name: 'library', title: 'Library' },
     },
     {
+      key: 'litlab',
+      tileClass: 'slate-t22',
+      label: 'Literature Lab',
+      icon: <Feather className="h-[28px] w-[28px]" />,
+      route: { name: 'litlab', title: 'Literature Lab' },
+    },
+    {
       key: 'python',
       tileClass: 'slate-t5',
       label: 'Python Lab',
@@ -110,6 +122,34 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       label: 'Chemistry Lab',
       icon: <TestTube2 className="h-[28px] w-[28px]" />,
       route: { name: 'chemlab', title: 'Virtual Chemistry Lab' },
+    },
+    {
+      key: 'physicslab',
+      tileClass: 'slate-t18',
+      label: 'Physics Practical',
+      icon: <Gauge className="h-[28px] w-[28px]" />,
+      route: { name: 'physicslab', title: 'Physics Practical' },
+    },
+    {
+      key: 'mathlab',
+      tileClass: 'slate-t19',
+      label: 'Math Lab',
+      icon: <Sigma className="h-[28px] w-[28px]" />,
+      route: { name: 'mathlab', title: 'Math Lab' },
+    },
+    {
+      key: 'organicchem',
+      tileClass: 'slate-t20',
+      label: 'Organic & Periodic',
+      icon: <Hexagon className="h-[28px] w-[28px]" />,
+      route: { name: 'organicchem', title: 'Organic Chem & Periodic Table' },
+    },
+    {
+      key: 'opticslab',
+      tileClass: 'slate-t21',
+      label: 'Optics Lab',
+      icon: <Aperture className="h-[28px] w-[28px]" />,
+      route: { name: 'opticslab', title: 'Optics Lab' },
     },
     {
       key: 'atoms',

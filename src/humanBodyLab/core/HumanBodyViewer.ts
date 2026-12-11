@@ -76,7 +76,10 @@ export class HumanBodyViewer {
   private syncTimerId = 0;
   private disposed = false;
   private dirty = true;
+  private pinsDirty = true;
   private pickDirty = false;
+  private dragging = false;
+  private lowMem = false;
   private isSoftwareGl = false;
   private autoRotate = false;
   private physiologyPlaying = true;
@@ -84,7 +87,9 @@ export class HumanBodyViewer {
   private showLandmarks = true;
   private explodeCurrent = 0;
   private explodeTarget = 0;
+  private lastShadowExplode = 0;
   private lastTickTime = performance.now();
+  private lastRenderAt = 0;
   private hiddenOrgans = new Set<string>();
   private systemVisibility: Record<BodySystemId, boolean> = {
     integumentary: true,
@@ -121,7 +126,7 @@ export class HumanBodyViewer {
     this.container = container;
     this.callbacks = callbacks;
 
-    const lowMem = isLowRamDevice();
+    const lowMem = (this.lowMem = isLowRamDevice());
     this.isSoftwareGl = detectSoftwareGl();
 
     const renderer = (this.renderer = new THREE.WebGLRenderer({
@@ -129,7 +134,7 @@ export class HumanBodyViewer {
       alpha: true,
       powerPreference: 'high-performance',
     }));
-    const targetDpr = this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, lowMem ? 1.15 : 1.75);
+    const targetDpr = this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, lowMem ? 1.0 : 1.75);
     renderer.setPixelRatio(targetDpr);
     renderer.setClearColor(0x000000, 0);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -137,7 +142,9 @@ export class HumanBodyViewer {
     renderer.toneMappingExposure = 1.08;
     renderer.localClippingEnabled = true;
     renderer.shadowMap.enabled = !this.isSoftwareGl;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.type = lowMem ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
+    renderer.shadowMap.autoUpdate = false;
+    renderer.shadowMap.needsUpdate = true;
     Object.assign(renderer.domElement.style, {
       display: 'block',
       width: '100%',
@@ -200,8 +207,8 @@ export class HumanBodyViewer {
     this.sliceRing.visible = false;
     scene.add(this.sliceRing);
 
-    const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
-    this.model = buildHumanAnatomyModel(maxAniso);
+    const maxAniso = lowMem ? 1 : Math.min(8, renderer.capabilities.getMaxAnisotropy());
+    this.model = buildHumanAnatomyModel(maxAniso, lowMem);
     scene.add(this.model.group);
     this.model.setSystemVisibility(this.systemVisibility);
 
@@ -220,9 +227,14 @@ export class HumanBodyViewer {
     }
     controls.addEventListener('change', () => {
       this.dirty = true;
+      this.pinsDirty = true;
     });
     controls.addEventListener('start', () => {
+      this.dragging = true;
       this.camAnim = null;
+    });
+    controls.addEventListener('end', () => {
+      this.dragging = false;
     });
 
     const dom = renderer.domElement;
@@ -359,6 +371,7 @@ export class HumanBodyViewer {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.dirty = true;
+    this.pinsDirty = true;
   }
 
   private animateCameraTo(endTarget: THREE.Vector3, endPos: THREE.Vector3, durMs = 620) {
@@ -421,21 +434,32 @@ export class HumanBodyViewer {
     this.dirty = true;
   }
 
+  private invalidateShadows() {
+    if (this.renderer.shadowMap.enabled) {
+      this.renderer.shadowMap.needsUpdate = true;
+    }
+  }
+
   public setSystemVisibility(vis: Record<BodySystemId, boolean>) {
     this.systemVisibility = { ...vis };
     this.model.setSystemVisibility(this.systemVisibility);
+    this.invalidateShadows();
     this.dirty = true;
+    this.pinsDirty = true;
   }
 
   public setHiddenOrgans(hiddenIds: Set<string>) {
     this.hiddenOrgans = new Set(hiddenIds);
     this.model.setHiddenOrgans(this.hiddenOrgans);
+    this.invalidateShadows();
     this.dirty = true;
+    this.pinsDirty = true;
   }
 
   public setExplode(amount: number) {
     this.explodeTarget = Math.max(0, Math.min(1, amount));
     this.dirty = true;
+    this.pinsDirty = true;
   }
 
   public setXRay(enabled: boolean) {
@@ -457,6 +481,7 @@ export class HumanBodyViewer {
     if (axis === 'none') {
       this.model.setClipPlane(null);
       this.sliceRing.visible = false;
+      this.invalidateShadows();
       this.dirty = true;
       return;
     }
@@ -482,6 +507,7 @@ export class HumanBodyViewer {
     }
     this.sliceRing.visible = true;
     this.model.setClipPlane(plane);
+    this.invalidateShadows();
     this.dirty = true;
   }
 
@@ -494,6 +520,7 @@ export class HumanBodyViewer {
   public setShowLandmarks(show: boolean) {
     this.showLandmarks = show;
     this.dirty = true;
+    this.pinsDirty = true;
   }
 
   private emitLandmarks() {
@@ -567,6 +594,8 @@ export class HumanBodyViewer {
     const dt = Math.min(0.05, Math.max(0.001, (now - this.lastTickTime) / 1000));
     this.lastTickTime = now;
 
+    let interactiveChange = false;
+
     if (this.camAnim) {
       const t = Math.min(1, (now - this.camAnim.t0) / this.camAnim.dur);
       const k = easeInOutCubic(t);
@@ -574,38 +603,66 @@ export class HumanBodyViewer {
       this.controls.target.lerpVectors(this.camAnim.startTarget, this.camAnim.endTarget, k);
       if (t >= 1) this.camAnim = null;
       this.dirty = true;
+      this.pinsDirty = true;
+      interactiveChange = true;
     }
 
     if (Math.abs(this.explodeCurrent - this.explodeTarget) > 0.002) {
       this.explodeCurrent = THREE.MathUtils.damp(this.explodeCurrent, this.explodeTarget, 11, dt);
       this.model.setExplode(this.explodeCurrent);
+      if (Math.abs(this.explodeCurrent - this.lastShadowExplode) >= 0.12) {
+        this.lastShadowExplode = this.explodeCurrent;
+        this.invalidateShadows();
+      }
       this.dirty = true;
+      this.pinsDirty = true;
+      interactiveChange = true;
     } else if (this.explodeCurrent !== this.explodeTarget) {
       this.explodeCurrent = this.explodeTarget;
       this.model.setExplode(this.explodeCurrent);
+      this.lastShadowExplode = this.explodeCurrent;
+      this.invalidateShadows();
       this.dirty = true;
+      this.pinsDirty = true;
+      interactiveChange = true;
     }
 
-    if (this.pickDirty && now - this.lastHoverCheck > 45) {
+    const hoverInterval = this.lowMem ? 85 : 45;
+    if (this.pickDirty && !this.dragging && now - this.lastHoverCheck > hoverInterval) {
       this.pickDirty = false;
       this.lastHoverCheck = now;
       this.setHover(this.pickOrgan());
     }
 
-    if (this.physiologyPlaying) {
+    if (this.controls.update()) {
+      this.dirty = true;
+      this.pinsDirty = true;
+      interactiveChange = true;
+    }
+
+    // Pace passive idle animations (heartbeat/breathing + autoRotate) at ~30 FPS on 2 GB tablets
+    // while keeping touch drag, pinch zoom, camera flights & sliders at full 60 FPS
+    const passiveDue = !this.lowMem || interactiveChange || this.dragging || now - this.lastRenderAt >= 33;
+
+    if (this.physiologyPlaying && passiveDue) {
       const elapsedSec = (now - this.clockStart) / 1000;
       this.model.updatePhysiology(elapsedSec, this.heartRateBpm);
       this.dirty = true;
     }
 
-    if (this.autoRotate || this.controls.update()) {
+    if (this.autoRotate && !this.dragging && !this.camAnim && passiveDue) {
       this.dirty = true;
+      this.pinsDirty = true;
     }
 
-    if (this.dirty) {
+    if (this.dirty && passiveDue) {
       this.dirty = false;
+      this.lastRenderAt = now;
       this.renderer.render(this.scene, this.camera);
-      this.emitLandmarks();
+      if (this.pinsDirty) {
+        this.pinsDirty = false;
+        this.emitLandmarks();
+      }
     }
 
     this.scheduleNextTick();

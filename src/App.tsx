@@ -24,11 +24,26 @@ const TextbooksScreen = lazy(() =>
 const LibraryScreen = lazy(() =>
   import('./screens/LibraryScreen').then((m) => ({ default: m.LibraryScreen }))
 );
+const LiteratureLabScreen = lazy(() =>
+  import('./screens/LiteratureLabScreen').then((m) => ({ default: m.LiteratureLabScreen }))
+);
 const PracticalRecordsScreen = lazy(() =>
   import('./screens/PracticalRecordsScreen').then((m) => ({ default: m.PracticalRecordsScreen }))
 );
 const ChemistryLabScreen = lazy(() =>
   import('./screens/ChemistryLabScreen').then((m) => ({ default: m.ChemistryLabScreen }))
+);
+const PhysicsLabScreen = lazy(() =>
+  import('./screens/PhysicsLabScreen').then((m) => ({ default: m.PhysicsLabScreen }))
+);
+const MathLabScreen = lazy(() =>
+  import('./screens/MathLabScreen').then((m) => ({ default: m.MathLabScreen }))
+);
+const OrganicChemLabScreen = lazy(() =>
+  import('./screens/OrganicChemLabScreen').then((m) => ({ default: m.OrganicChemLabScreen }))
+);
+const OpticsLabScreen = lazy(() =>
+  import('./screens/OpticsLabScreen').then((m) => ({ default: m.OpticsLabScreen }))
 );
 const AtomsNucleiScreen = lazy(() =>
   import('./screens/AtomsNucleiScreen').then((m) => ({ default: m.AtomsNucleiScreen }))
@@ -368,6 +383,10 @@ export default function App() {
             />
           )}
 
+          {current.name === 'litlab' && (
+            <LiteratureLabScreen onToast={showToast} />
+          )}
+
           {current.name === 'practicals' && (
             <PracticalRecordsScreen
               settings={settings}
@@ -376,6 +395,14 @@ export default function App() {
                 navigate({
                   name: 'chemlab',
                   title: 'Virtual Chemistry Lab',
+                  initialId: labId,
+                  linkedPracticalId: practicalId,
+                })
+              }
+              onOpenPhysicsLab={(labId, practicalId) =>
+                navigate({
+                  name: 'physicslab',
+                  title: 'Physics Practical',
                   initialId: labId,
                   linkedPracticalId: practicalId,
                 })
@@ -393,6 +420,29 @@ export default function App() {
               }
               onToast={showToast}
             />
+          )}
+
+          {current.name === 'physicslab' && (
+            <PhysicsLabScreen
+              initialLabId={current.initialId}
+              initialLinkedPracticalId={current.linkedPracticalId}
+              onOpenPracticals={() =>
+                navigate({ name: 'practicals', title: 'Practical Records' })
+              }
+              onToast={showToast}
+            />
+          )}
+
+          {current.name === 'mathlab' && (
+            <MathLabScreen onNavigate={navigate} onToast={showToast} />
+          )}
+
+          {current.name === 'organicchem' && (
+            <OrganicChemLabScreen onNavigate={navigate} onToast={showToast} />
+          )}
+
+          {current.name === 'opticslab' && (
+            <OpticsLabScreen onNavigate={navigate} onToast={showToast} />
           )}
 
           {current.name === 'atoms' && <AtomsNucleiScreen onToast={showToast} />}

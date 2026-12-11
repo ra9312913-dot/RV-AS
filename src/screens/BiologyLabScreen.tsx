@@ -1,5 +1,6 @@
 import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Crosshair,
   Dna,
   Droplets,
   Eye,
@@ -7,11 +8,15 @@ import {
   Microscope,
   Pause,
   Play,
+  Plus,
   RotateCcw,
   Sun,
+  Target,
+  Trash2,
 } from 'lucide-react';
 import '../roboticsLab/roboticsLab.css';
 import { getSafeDpr } from '../utils/deviceMemory';
+import { BioAnatomy2DLab } from '../components/BioAnatomy2DLab';
 
 const HumanBodyLabScreen = lazy(() =>
   import('./HumanBodyLabScreen').then((m) => ({ default: m.HumanBodyLabScreen }))
@@ -315,6 +320,7 @@ export const BiologyLabScreen: React.FC<{
   initialModule?: BioModule;
 }> = ({ onToast, initialModule = 'microscope' }) => {
   const [module, setModule] = useState<BioModule>(initialModule);
+  const [showLegacy3D, setShowLegacy3D] = useState<boolean>(false);
 
   useEffect(() => {
     setModule(initialModule);
@@ -330,6 +336,13 @@ export const BiologyLabScreen: React.FC<{
     SLIDES[0].organelles[0]
   );
   const [scopeSideTab, setScopeSideTab] = useState<'organelles' | 'notes'>('organelles');
+  const [showReticle, setShowReticle] = useState<boolean>(true);
+  const [quizActive, setQuizActive] = useState<boolean>(false);
+  const [quizTargetId, setQuizTargetId] = useState<string | null>(null);
+  const [quizScore, setQuizScore] = useState<{ hits: number; tries: number }>({ hits: 0, tries: 0 });
+  const [scopeObs, setScopeObs] = useState<
+    Array<{ id: number; slide: string; mag: number; focusOk: boolean; organelle: string; scaleUm: number }>
+  >([]);
   const [mitosisIdx, setMitosisIdx] = useState<number>(2);
   const [turgorPct, setTurgorPct] = useState<number>(75);
   const [streamPlaying, setStreamPlaying] = useState<boolean>(true);
@@ -341,6 +354,10 @@ export const BiologyLabScreen: React.FC<{
   const [tempC, setTempC] = useState<number>(28);
   const [wavelength, setWavelength] = useState<WavelengthId>('white');
   const [photoPlaying, setPhotoPlaying] = useState<boolean>(true);
+  const [photoAxis, setPhotoAxis] = useState<'light' | 'co2' | 'temp'>('light');
+  const [photoPoints, setPhotoPoints] = useState<
+    Array<{ id: number; light: number; co2: number; temp: number; wave: WavelengthId; rate: number }>
+  >([]);
   const photoPhaseRef = useRef<number>(0);
   const [photoTick, setPhotoTick] = useState<number>(0);
 
@@ -348,9 +365,13 @@ export const BiologyLabScreen: React.FC<{
   const [molarity, setMolarity] = useState<number>(0.3);
 
   // Module 4: Genetics & DNA state
+  const [crossMode, setCrossMode] = useState<'mono' | 'di'>('mono');
   const [p1, setP1] = useState<[string, string]>(['T', 't']);
   const [p2, setP2] = useState<[string, string]>(['T', 't']);
+  const [diP1, setDiP1] = useState<string>('TtRr');
+  const [diP2, setDiP2] = useState<string>('TtRr');
   const [dnaInput, setDnaInput] = useState<string>('TAC CTT GTA GAA');
+  const [dnaBaseline, setDnaBaseline] = useState<string>('TAC CTT GTA GAA');
 
   const activeSlide = useMemo(
     () => SLIDES.find((s) => s.id === slideId) || SLIDES[0],
@@ -742,10 +763,30 @@ export const BiologyLabScreen: React.FC<{
       ctx.lineTo(cx, cy + 12);
       ctx.stroke();
 
+      if (showReticle) {
+        ctx.strokeStyle = 'rgba(18, 18, 18, 0.34)';
+        ctx.lineWidth = 0.9;
+        ctx.beginPath();
+        ctx.moveTo(cx - radius * 0.8, cy);
+        ctx.lineTo(cx + radius * 0.8, cy);
+        ctx.moveTo(cx, cy - radius * 0.8);
+        ctx.lineTo(cx, cy + radius * 0.8);
+        for (let t = -8; t <= 8; t++) {
+          if (t === 0) continue;
+          const off = (t / 10) * radius;
+          const tk = t % 2 === 0 ? 6 : 3;
+          ctx.moveTo(cx + off, cy - tk);
+          ctx.lineTo(cx + off, cy + tk);
+          ctx.moveTo(cx - tk, cy + off);
+          ctx.lineTo(cx + tk, cy + off);
+        }
+        ctx.stroke();
+      }
+
       for (const org of activeSlide.organelles) {
         const px = cx + org.rx * radius * Math.min(1.15, zoomFactor);
         const py = cy + org.ry * radius * Math.min(1.15, zoomFactor);
-        const isSel = selectedOrganelle?.id === org.id;
+        const isSel = !quizActive && selectedOrganelle?.id === org.id;
         ctx.beginPath();
         ctx.arc(px, py, isSel ? 7 : 5, 0, Math.PI * 2);
         ctx.fillStyle = isSel ? '#ff6b1a' : '#0c0c0c';
@@ -780,7 +821,11 @@ export const BiologyLabScreen: React.FC<{
       ctx.fillStyle = '#f2f2ef';
       ctx.font = '700 11px "JetBrains Mono", monospace';
       ctx.fillText(`${objective * 10}× TOTAL`, 14, 22);
-      ctx.fillText(`Scale ≈ ${scaleUm} µm`, 14, h - 14);
+      ctx.fillText(
+        showReticle ? `Scale ≈ ${scaleUm} µm · 1 div = ${(scaleUm / 16).toFixed(1)} µm` : `Scale ≈ ${scaleUm} µm`,
+        14,
+        h - 14
+      );
       ctx.textAlign = 'right';
       ctx.fillStyle = focusErrorPx < 0.8 ? '#ff6b1a' : '#8d8d89';
       ctx.fillText(focusErrorPx < 0.8 ? 'SHARP FOCUS' : 'ADJUST FOCUS', w - 14, 22);
@@ -793,7 +838,9 @@ export const BiologyLabScreen: React.FC<{
       focusErrorPx,
       mitosisIdx,
       objective,
+      quizActive,
       selectedOrganelle,
+      showReticle,
       slideId,
       streamPlaying,
       turgorPct,
@@ -852,7 +899,20 @@ export const BiologyLabScreen: React.FC<{
     }
     if (best) {
       setSelectedOrganelle(best);
-      setScopeSideTab('organelles');
+      if (quizActive && quizTargetId) {
+        if (best.id === quizTargetId) {
+          setQuizScore((s) => ({ hits: s.hits + 1, tries: s.tries + 1 }));
+          onToast(`Correct! Found ${best.name}`);
+          const pool = activeSlide.organelles.filter((o) => o.id !== best.id);
+          const next = pool[Math.floor(Math.random() * pool.length)] || activeSlide.organelles[0];
+          setQuizTargetId(next?.id || null);
+        } else {
+          setQuizScore((s) => ({ ...s, tries: s.tries + 1 }));
+          onToast(`That is ${best.name} — try locating the target!`);
+        }
+      } else {
+        setScopeSideTab('organelles');
+      }
     }
   };
 
@@ -937,11 +997,48 @@ export const BiologyLabScreen: React.FC<{
     return { boxes, counts, tall, dwarf: counts.tt };
   }, [p1, p2]);
 
+  const dihybrid = useMemo(() => {
+    const getGametes = (geno: string) => {
+      const a1 = geno[0] || 'T';
+      const a2 = geno[1] || 't';
+      const b1 = geno[2] || 'R';
+      const b2 = geno[3] || 'r';
+      return [a1 + b1, a1 + b2, a2 + b1, a2 + b2];
+    };
+    const normPair = (x: string, y: string) => (x <= y ? x + y : y + x);
+    const g1 = getGametes(diP1);
+    const g2 = getGametes(diP2);
+    const grid: string[][] = [];
+    let tallRound = 0;
+    let tallWrinkled = 0;
+    let dwarfRound = 0;
+    let dwarfWrinkled = 0;
+    for (let r = 0; r < 4; r++) {
+      const row: string[] = [];
+      for (let c = 0; c < 4; c++) {
+        const tPair = normPair(g1[r][0], g2[c][0]);
+        const rPair = normPair(g1[r][1], g2[c][1]);
+        const g = tPair + rPair;
+        row.push(g);
+        const isTall = tPair.includes('T');
+        const isRound = rPair.includes('R');
+        if (isTall && isRound) tallRound++;
+        else if (isTall && !isRound) tallWrinkled++;
+        else if (!isTall && isRound) dwarfRound++;
+        else dwarfWrinkled++;
+      }
+      grid.push(row);
+    }
+    return { g1, g2, grid, tallRound, tallWrinkled, dwarfRound, dwarfWrinkled };
+  }, [diP1, diP2]);
+
   const dnaResult = useMemo(() => {
     const clean = dnaInput.toUpperCase().replace(/[^ATGC]/g, '').slice(0, 36);
+    const baseClean = dnaBaseline.toUpperCase().replace(/[^ATGC]/g, '').slice(0, 36);
     const dnaTriplets: string[] = [];
     const mrnaTriplets: string[] = [];
     const aminoAcids: string[] = [];
+    const baseAminoAcids: string[] = [];
     const pairMap: Record<string, string> = { A: 'U', T: 'A', G: 'C', C: 'G' };
 
     for (let i = 0; i + 2 < clean.length; i += 3) {
@@ -953,9 +1050,19 @@ export const BiologyLabScreen: React.FC<{
       dnaTriplets.push(d);
       mrnaTriplets.push(m);
       aminoAcids.push(CODON_TABLE[m] || 'Unknown');
+
+      const bd = baseClean.slice(i, i + 3);
+      const bm =
+        bd.length === 3
+          ? bd
+              .split('')
+              .map((b) => pairMap[b] || '?')
+              .join('')
+          : '';
+      baseAminoAcids.push(bm ? CODON_TABLE[bm] || 'Unknown' : '');
     }
-    return { clean, dnaTriplets, mrnaTriplets, aminoAcids };
-  }, [dnaInput]);
+    return { clean, dnaTriplets, mrnaTriplets, aminoAcids, baseAminoAcids };
+  }, [dnaBaseline, dnaInput]);
 
   const scaleUm = Math.round(activeSlide.scale100xUm * (40 / objective));
 
@@ -975,7 +1082,7 @@ export const BiologyLabScreen: React.FC<{
         <nav className="nav" aria-label="Biology Lab modules">
           {[
             { id: 'microscope' as const, label: 'Microscope', icon: <Microscope className="ico" /> },
-            { id: 'humanbody' as const, label: 'Human Body 3D', icon: <HeartPulse className="ico" /> },
+            { id: 'humanbody' as const, label: 'Human Anatomy 2D', icon: <HeartPulse className="ico" /> },
             { id: 'photosynthesis' as const, label: 'Photosynthesis', icon: <Sun className="ico" /> },
             { id: 'osmosis' as const, label: 'Osmosis Lab', icon: <Droplets className="ico" /> },
             { id: 'genetics' as const, label: 'Genetics & DNA', icon: <Dna className="ico" /> },
@@ -997,25 +1104,40 @@ export const BiologyLabScreen: React.FC<{
         </nav>
       </header>
 
-      {/* MODULE 0: HUMAN BODY 3D (Matched Robotics Lab monochrome paper & orange palette) */}
-      {module === 'humanbody' && (
-        <Suspense
-          fallback={
-            <div className="wrap wrap--page flex items-center justify-center py-20">
-              <div className="frost max-w-md p-6 text-center">
-                <p className="kicker">3D Anatomy Engine</p>
-                <p className="mt-2 font-[var(--serif)] text-lg font-semibold">
-                  Loading 3D Human Anatomy Atlas…
-                </p>
-                <p className="muted mt-1 text-xs">
-                  Preparing organs, procedural textures &amp; dissection engine
-                </p>
+      {/* MODULE 0: HUMAN ANATOMY 2D (BodyVista Living Anatomy + Live Heartbeat & Optional 3D) */}
+      {module === 'humanbody' && !showLegacy3D && (
+        <BioAnatomy2DLab onToast={onToast} onOpen3D={() => setShowLegacy3D(true)} />
+      )}
+
+      {module === 'humanbody' && showLegacy3D && (
+        <div className="flex flex-col">
+          <div className="wrap wrap--page" style={{ paddingTop: 14, paddingBottom: 6, minHeight: 'auto' }}>
+            <button
+              type="button"
+              onClick={() => setShowLegacy3D(false)}
+              className="btn btn--sm"
+            >
+              ← Back to 2D Living Anatomy
+            </button>
+          </div>
+          <Suspense
+            fallback={
+              <div className="wrap wrap--page flex items-center justify-center py-20">
+                <div className="frost max-w-md p-6 text-center">
+                  <p className="kicker">3D Anatomy Engine</p>
+                  <p className="mt-2 font-[var(--serif)] text-lg font-semibold">
+                    Loading 3D Human Anatomy Atlas…
+                  </p>
+                  <p className="muted mt-1 text-xs">
+                    Preparing organs, procedural textures &amp; dissection engine
+                  </p>
+                </div>
               </div>
-            </div>
-          }
-        >
-          <HumanBodyLabScreen embedded onToast={onToast} />
-        </Suspense>
+            }
+          >
+            <HumanBodyLabScreen embedded onToast={onToast} />
+          </Suspense>
+        </div>
       )}
 
       {/* MODULE 1: COMPOUND MICROSCOPE — Exact Robotics Lab 3-Column Workbench Frame */}
@@ -1061,6 +1183,36 @@ export const BiologyLabScreen: React.FC<{
 
                     <button
                       type="button"
+                      onClick={() => setShowReticle((v) => !v)}
+                      className={`lab-btn flex items-center gap-1.5 ${showReticle ? 'is-on' : ''}`}
+                      title="Toggle ocular micrometer scale reticle"
+                    >
+                      <Crosshair className="ico" />
+                      Grid µm
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!quizActive) {
+                          const target = activeSlide.organelles[0];
+                          setQuizActive(true);
+                          setQuizTargetId(target?.id || null);
+                          setQuizScore({ hits: 0, tries: 0 });
+                          onToast(`Quiz started: Locate ${target?.name || 'organelle'}`);
+                        } else {
+                          setQuizActive(false);
+                          setQuizTargetId(null);
+                        }
+                      }}
+                      className={`lab-btn flex items-center gap-1.5 ${quizActive ? 'is-on' : ''}`}
+                    >
+                      <Target className="ico" />
+                      {quizActive ? 'End Quiz' : 'Quiz'}
+                    </button>
+
+                    <button
+                      type="button"
                       onClick={() => {
                         setCoarseFocus(targetCoarse);
                         setFineFocus(50);
@@ -1099,6 +1251,9 @@ export const BiologyLabScreen: React.FC<{
                           onClick={() => {
                             setSlideId(s.id);
                             setSelectedOrganelle(s.organelles[0] || null);
+                            if (quizActive) {
+                              setQuizTargetId(s.organelles[0]?.id || null);
+                            }
                           }}
                           className="lab-part"
                           style={
@@ -1195,13 +1350,26 @@ export const BiologyLabScreen: React.FC<{
 
                   {/* Center Optical Stage */}
                   <div className="lab-stage flex flex-col items-center justify-center p-4" style={{ minHeight: 440 }}>
-                    <div
-                      className={`lab-hint ${focusErrorPx >= 0.8 ? 'warn' : ''}`}
-                      style={{ position: 'relative', top: 0, left: 0, transform: 'none', marginBottom: 12 }}
-                    >
-                      {objective * 10}× Total Magnification · Scale ≈ {scaleUm} µm ·{' '}
-                      {focusErrorPx < 0.8 ? 'Sharp Focus Locked' : 'Tune Focus Knobs'}
-                    </div>
+                    {quizActive && quizTargetId ? (
+                      <div
+                        className="lab-hint warn"
+                        style={{ position: 'relative', top: 0, left: 0, transform: 'none', marginBottom: 12 }}
+                      >
+                        Find &amp; tap:{' '}
+                        <strong>
+                          {activeSlide.organelles.find((o) => o.id === quizTargetId)?.name || 'Organelle'}
+                        </strong>{' '}
+                        · Score {quizScore.hits}/{quizScore.tries}
+                      </div>
+                    ) : (
+                      <div
+                        className={`lab-hint ${focusErrorPx >= 0.8 ? 'warn' : ''}`}
+                        style={{ position: 'relative', top: 0, left: 0, transform: 'none', marginBottom: 12 }}
+                      >
+                        {objective * 10}× Total Magnification · Scale ≈ {scaleUm} µm ·{' '}
+                        {focusErrorPx < 0.8 ? 'Sharp Focus Locked' : 'Tune Focus Knobs'}
+                      </div>
+                    )}
 
                     <div className="w-full max-w-[460px] overflow-hidden rounded-2xl border border-[var(--line-2)] shadow-lg">
                       <canvas
@@ -1320,6 +1488,62 @@ export const BiologyLabScreen: React.FC<{
                             </div>
                           </dl>
 
+                          <h6>Observation Log ({scopeObs.length})</h6>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setScopeObs((prev) => [
+                                {
+                                  id: Date.now(),
+                                  slide: activeSlide.title,
+                                  mag: objective * 10,
+                                  focusOk: focusErrorPx < 0.8,
+                                  organelle: selectedOrganelle?.name || 'General Field',
+                                  scaleUm,
+                                },
+                                ...prev.slice(0, 9),
+                              ]);
+                              onToast('Microscope observation logged');
+                            }}
+                            className="lab-btn lab-primary mb-2.5 flex w-full items-center justify-center gap-1.5"
+                          >
+                            <Plus className="ico" />
+                            Capture Observation
+                          </button>
+
+                          {scopeObs.length > 0 ? (
+                            <div className="mb-3 space-y-1.5">
+                              {scopeObs.map((obs) => (
+                                <div
+                                  key={obs.id}
+                                  className="flex items-start justify-between gap-2 rounded-lg border border-[var(--line)] bg-white px-2.5 py-2 text-[11px]"
+                                >
+                                  <div className="min-w-0">
+                                    <div className="font-bold text-[var(--ink)]">
+                                      {obs.slide} · {obs.mag}×
+                                    </div>
+                                    <div className="truncate text-[var(--muted)]">
+                                      {obs.organelle} · {obs.scaleUm} µm ·{' '}
+                                      {obs.focusOk ? 'Sharp' : 'Blurry'}
+                                    </div>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => setScopeObs((p) => p.filter((x) => x.id !== obs.id))}
+                                    className="shrink-0 p-1 text-[var(--muted)] hover:text-red-600"
+                                    aria-label="Delete observation"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          ) : (
+                            <p className="lab-muted mb-3 text-[11px]">
+                              Focus specimen and tap Capture Observation to save lab notes.
+                            </p>
+                          )}
+
                           <h6>Microscopy Checklist</h6>
                           <ul className="lab-learn">
                             <li>Scan lowest 40× total magnification before shifting to 400×/1000×.</li>
@@ -1378,6 +1602,27 @@ export const BiologyLabScreen: React.FC<{
                         </button>
                       ))}
                     </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPhotoPoints((prev) => [
+                          ...prev.slice(-14),
+                          {
+                            id: Date.now(),
+                            light: lightPct,
+                            co2: co2Level,
+                            temp: tempC,
+                            wave: wavelength,
+                            rate: photoStats.bubblesPerMin,
+                          },
+                        ]);
+                        onToast(`Plotted ${photoStats.bubblesPerMin} bubbles/min`);
+                      }}
+                      className="lab-btn flex items-center gap-1.5"
+                    >
+                      <Plus className="ico" />
+                      Plot Point
+                    </button>
                     <button
                       type="button"
                       onClick={() => setPhotoPlaying((v) => !v)}
@@ -1561,6 +1806,122 @@ export const BiologyLabScreen: React.FC<{
                       </dl>
 
                       <div>
+                        <div className="mb-1.5 flex items-center justify-between gap-2">
+                          <h6 className="m-0">Blackman Rate Curve ({photoPoints.length})</h6>
+                          {photoPoints.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setPhotoPoints([])}
+                              className="font-mono text-[10px] font-semibold text-[var(--muted)] hover:text-red-600"
+                            >
+                              Clear
+                            </button>
+                          )}
+                        </div>
+                        <div className="mb-2 flex gap-1">
+                          {(
+                            [
+                              { id: 'light', label: 'Light' },
+                              { id: 'co2', label: 'CO₂' },
+                              { id: 'temp', label: 'Temp' },
+                            ] as const
+                          ).map((ax) => (
+                            <button
+                              key={ax.id}
+                              type="button"
+                              onClick={() => setPhotoAxis(ax.id)}
+                              className={`rounded border px-2 py-0.5 font-mono text-[10px] font-semibold ${
+                                photoAxis === ax.id
+                                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-ink)]'
+                                  : 'border-[var(--line)] bg-white text-[var(--muted)]'
+                              }`}
+                            >
+                              vs {ax.label}
+                            </button>
+                          ))}
+                        </div>
+                        <div className="rounded-lg border border-[var(--line)] bg-white p-2">
+                          {(() => {
+                            const w = 220;
+                            const h = 104;
+                            const padL = 24;
+                            const padR = 10;
+                            const padT = 8;
+                            const padB = 18;
+                            const pw = w - padL - padR;
+                            const ph = h - padT - padB;
+                            const getX = (pt: (typeof photoPoints)[number]) => {
+                              if (photoAxis === 'light') return pt.light / 100;
+                              if (photoAxis === 'co2') return pt.co2 / 0.1;
+                              return (pt.temp - 5) / 45;
+                            };
+                            const curPt = {
+                              id: 0,
+                              light: lightPct,
+                              co2: co2Level,
+                              temp: tempC,
+                              wave: wavelength,
+                              rate: photoStats.bubblesPerMin,
+                            };
+                            const sorted = [...photoPoints].sort((a, b) => getX(a) - getX(b));
+                            const poly = sorted
+                              .map((p) => {
+                                const px = padL + getX(p) * pw;
+                                const py = padT + ph - (Math.min(70, p.rate) / 70) * ph;
+                                return `${px.toFixed(1)},${py.toFixed(1)}`;
+                              })
+                              .join(' ');
+                            const cxCur = padL + getX(curPt) * pw;
+                            const cyCur = padT + ph - (Math.min(70, curPt.rate) / 70) * ph;
+                            return (
+                              <svg viewBox={`0 0 ${w} ${h}`} className="h-28 w-full">
+                                <line x1={padL} y1={padT} x2={padL} y2={padT + ph} stroke="#cbd5e1" strokeWidth="1" />
+                                <line x1={padL} y1={padT + ph} x2={padL + pw} y2={padT + ph} stroke="#cbd5e1" strokeWidth="1" />
+                                {sorted.length >= 2 && (
+                                  <polyline fill="none" stroke="#ff6b1a" strokeWidth="1.8" points={poly} />
+                                )}
+                                {sorted.map((p) => {
+                                  const px = padL + getX(p) * pw;
+                                  const py = padT + ph - (Math.min(70, p.rate) / 70) * ph;
+                                  return (
+                                    <circle
+                                      key={p.id}
+                                      cx={px}
+                                      cy={py}
+                                      r={3}
+                                      fill="#0c0c0c"
+                                      stroke="#ffffff"
+                                      strokeWidth="1"
+                                    />
+                                  );
+                                })}
+                                <circle
+                                  cx={cxCur}
+                                  cy={cyCur}
+                                  r={3.8}
+                                  fill="#ff6b1a"
+                                  stroke="#ffffff"
+                                  strokeWidth="1.2"
+                                />
+                                <text x="3" y="14" fontSize="8" fill="#64748b" fontFamily="monospace">
+                                  70
+                                </text>
+                                <text x="8" y={padT + ph} fontSize="8" fill="#64748b" fontFamily="monospace">
+                                  0
+                                </text>
+                                <text x={padL} y={h - 4} fontSize="8" fill="#64748b" fontFamily="monospace">
+                                  {photoAxis === 'light' ? '0%' : photoAxis === 'co2' ? '0.00%' : '5°C'}
+                                </text>
+                                <text x={w - 28} y={h - 4} fontSize="8" fill="#64748b" fontFamily="monospace">
+                                  {photoAxis === 'light' ? '100%' : photoAxis === 'co2' ? '0.10%' : '50°C'}
+                                </text>
+                              </svg>
+                            );
+                          })()}
+                        </div>
+                      </div>
+
+                      <div>
                         <h6>Active Limiting Factor</h6>
                         <div className="lab-erc warn">{photoStats.limiting}</div>
                       </div>
@@ -1674,6 +2035,34 @@ export const BiologyLabScreen: React.FC<{
                     stroke="#0284c7"
                     strokeWidth="2"
                   />
+                  {/* Water flux directional vectors */}
+                  {molarity < 0.25 && (
+                    <g stroke="#0284c7" strokeWidth="2.2" fill="#0284c7">
+                      <line x1="8" y1="75" x2="46" y2="75" />
+                      <polygon points="46,71 54,75 46,79" />
+                      <line x1="212" y1="75" x2="174" y2="75" />
+                      <polygon points="174,71 166,75 174,79" />
+                      <text x="110" y="13" textAnchor="middle" fontSize="9" fontWeight="700" stroke="none">
+                        H₂O IN (Endosmosis)
+                      </text>
+                    </g>
+                  )}
+                  {molarity > 0.35 && (
+                    <g stroke="#ff6b1a" strokeWidth="2.2" fill="#ff6b1a">
+                      <line x1="60" y1="75" x2="14" y2="75" />
+                      <polygon points="14,71 6,75 14,79" />
+                      <line x1="160" y1="75" x2="206" y2="75" />
+                      <polygon points="206,71 214,75 206,79" />
+                      <text x="110" y="13" textAnchor="middle" fontSize="9" fontWeight="700" stroke="none">
+                        H₂O OUT (Exosmosis)
+                      </text>
+                    </g>
+                  )}
+                  {molarity >= 0.25 && molarity <= 0.35 && (
+                    <text x="110" y="13" textAnchor="middle" fontSize="9" fontWeight="700" fill="#475569">
+                      H₂O IN ⇄ H₂O OUT (Equilibrium)
+                    </text>
+                  )}
                 </svg>
                 <p className="text-xs leading-relaxed text-[var(--ink-dim)]">
                   {molarity < 0.25
@@ -1682,6 +2071,18 @@ export const BiologyLabScreen: React.FC<{
                     ? 'Zero net water flow across tonoplast; plant cell is flaccid.'
                     : 'Water exits by exosmosis; plasma membrane pulls away from cell wall (Plasmolysis).'}
                 </p>
+                {molarity > 0.35 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMolarity(0.0);
+                      onToast('Flushed with distilled water — deplasmolysis triggered');
+                    }}
+                    className="btn btn--sm btn--accent mt-3"
+                  >
+                    Flush with Distilled Water (0.0 M)
+                  </button>
+                )}
               </div>
 
               <div className="frost flex flex-col items-center p-5 text-center">
@@ -1707,6 +2108,22 @@ export const BiologyLabScreen: React.FC<{
                       fill="#fecaca"
                       opacity="0.7"
                     />
+                  )}
+                  {molarity < 0.25 && (
+                    <g stroke="#0284c7" strokeWidth="2.2" fill="#0284c7">
+                      <line x1="16" y1="75" x2="52" y2="75" />
+                      <polygon points="52,71 60,75 52,79" />
+                      <line x1="204" y1="75" x2="168" y2="75" />
+                      <polygon points="168,71 160,75 168,79" />
+                    </g>
+                  )}
+                  {molarity > 0.35 && (
+                    <g stroke="#ff6b1a" strokeWidth="2.2" fill="#ff6b1a">
+                      <line x1="76" y1="75" x2="30" y2="75" />
+                      <polygon points="30,71 22,75 30,79" />
+                      <line x1="144" y1="75" x2="190" y2="75" />
+                      <polygon points="190,71 198,75 190,79" />
+                    </g>
                   )}
                 </svg>
                 <p className="text-xs leading-relaxed text-[var(--ink-dim)]">
@@ -1757,97 +2174,212 @@ export const BiologyLabScreen: React.FC<{
 
             <div className="block">
               <div className="block__side">
-                <h3>Mendelian Monohybrid Cross</h3>
-                <p>T = Tall Dominant allele · t = Dwarf Recessive allele.</p>
-
-                <div className="mt-4 space-y-3">
-                  <div>
-                    <div className="kicker mb-1.5">Parent 1 Genotype</div>
-                    <div className="seg">
-                      {(['TT', 'Tt', 'tt'] as const).map((g) => (
-                        <button
-                          key={g}
-                          type="button"
-                          onClick={() => setP1([g[0], g[1]])}
-                          aria-pressed={p1.join('') === g}
-                          className="seg__btn font-mono"
-                        >
-                          {g}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="kicker mb-1.5">Parent 2 Genotype</div>
-                    <div className="seg">
-                      {(['TT', 'Tt', 'tt'] as const).map((g) => (
-                        <button
-                          key={g}
-                          type="button"
-                          onClick={() => setP2([g[0], g[1]])}
-                          aria-pressed={p2.join('') === g}
-                          className="seg__btn font-mono"
-                        >
-                          {g}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
+                <div className="seg mb-3" role="group" aria-label="Cross type">
+                  <button
+                    type="button"
+                    onClick={() => setCrossMode('mono')}
+                    aria-pressed={crossMode === 'mono'}
+                    className="seg__btn"
+                  >
+                    Monohybrid (2×2)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCrossMode('di')}
+                    aria-pressed={crossMode === 'di'}
+                    className="seg__btn"
+                  >
+                    Dihybrid (4×4)
+                  </button>
                 </div>
+
+                {crossMode === 'mono' ? (
+                  <>
+                    <h3>Mendelian Monohybrid Cross</h3>
+                    <p>T = Tall Dominant allele · t = Dwarf Recessive allele.</p>
+
+                    <div className="mt-4 space-y-3">
+                      <div>
+                        <div className="kicker mb-1.5">Parent 1 Genotype</div>
+                        <div className="seg">
+                          {(['TT', 'Tt', 'tt'] as const).map((g) => (
+                            <button
+                              key={g}
+                              type="button"
+                              onClick={() => setP1([g[0], g[1]])}
+                              aria-pressed={p1.join('') === g}
+                              className="seg__btn font-mono"
+                            >
+                              {g}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="kicker mb-1.5">Parent 2 Genotype</div>
+                        <div className="seg">
+                          {(['TT', 'Tt', 'tt'] as const).map((g) => (
+                            <button
+                              key={g}
+                              type="button"
+                              onClick={() => setP2([g[0], g[1]])}
+                              aria-pressed={p2.join('') === g}
+                              className="seg__btn font-mono"
+                            >
+                              {g}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <h3>Mendelian Dihybrid Cross</h3>
+                    <p>T/t = Tall/Dwarf · R/r = Round/Wrinkled Seed (Independent Assortment).</p>
+                    <div className="mt-4 space-y-3">
+                      <div>
+                        <div className="kicker mb-1.5">Parent 1</div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {(['TtRr', 'TTRR', 'Ttrr', 'ttRr', 'ttrr'] as const).map((g) => (
+                            <button
+                              key={g}
+                              type="button"
+                              onClick={() => setDiP1(g)}
+                              className={`btn btn--sm font-mono ${diP1 === g ? 'btn--accent' : 'btn--ghost'}`}
+                            >
+                              {g}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="kicker mb-1.5">Parent 2</div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {(['TtRr', 'TTRR', 'Ttrr', 'ttRr', 'ttrr'] as const).map((g) => (
+                            <button
+                              key={g}
+                              type="button"
+                              onClick={() => setDiP2(g)}
+                              className={`btn btn--sm font-mono ${diP2 === g ? 'btn--accent' : 'btn--ghost'}`}
+                            >
+                              {g}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  </>
+                )}
               </div>
 
               <div className="space-y-4">
-                <div className="table-wrap">
-                  <table className="ctable text-center font-mono">
-                    <thead>
-                      <tr>
-                        <th>Gametes (P1 \ P2)</th>
-                        <th className="text-center">{p2[0]}</th>
-                        <th className="text-center">{p2[1]}</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <tr>
-                        <th className="font-bold">{p1[0]}</th>
-                        <td className="font-bold text-base">{punnett.boxes[0]}</td>
-                        <td className="font-bold text-base">{punnett.boxes[1]}</td>
-                      </tr>
-                      <tr>
-                        <th className="font-bold">{p1[1]}</th>
-                        <td className="font-bold text-base">{punnett.boxes[2]}</td>
-                        <td className="font-bold text-base">{punnett.boxes[3]}</td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
+                {crossMode === 'mono' ? (
+                  <>
+                    <div className="table-wrap">
+                      <table className="ctable text-center font-mono">
+                        <thead>
+                          <tr>
+                            <th>Gametes (P1 \ P2)</th>
+                            <th className="text-center">{p2[0]}</th>
+                            <th className="text-center">{p2[1]}</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          <tr>
+                            <th className="font-bold">{p1[0]}</th>
+                            <td className="text-base font-bold">{punnett.boxes[0]}</td>
+                            <td className="text-base font-bold">{punnett.boxes[1]}</td>
+                          </tr>
+                          <tr>
+                            <th className="font-bold">{p1[1]}</th>
+                            <td className="text-base font-bold">{punnett.boxes[2]}</td>
+                            <td className="text-base font-bold">{punnett.boxes[3]}</td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    </div>
 
-                <dl className="tiles">
-                  <div className="tile">
-                    <dt>Genotypic Ratio (TT : Tt : tt)</dt>
-                    <dd>
-                      {punnett.counts.TT * 25}% : {punnett.counts.Tt * 25}% : {punnett.counts.tt * 25}%
-                    </dd>
-                  </div>
-                  <div className="tile">
-                    <dt>Phenotypic Ratio</dt>
-                    <dd style={{ color: 'var(--accent)' }}>
-                      {punnett.tall} Tall : {punnett.dwarf} Dwarf
-                    </dd>
-                  </div>
-                </dl>
+                    <dl className="tiles">
+                      <div className="tile">
+                        <dt>Genotypic Ratio (TT : Tt : tt)</dt>
+                        <dd>
+                          {punnett.counts.TT * 25}% : {punnett.counts.Tt * 25}% : {punnett.counts.tt * 25}%
+                        </dd>
+                      </div>
+                      <div className="tile">
+                        <dt>Phenotypic Ratio</dt>
+                        <dd style={{ color: 'var(--accent)' }}>
+                          {punnett.tall} Tall : {punnett.dwarf} Dwarf
+                        </dd>
+                      </div>
+                    </dl>
+                  </>
+                ) : (
+                  <>
+                    <div className="table-wrap">
+                      <table className="ctable text-center font-mono text-xs">
+                        <thead>
+                          <tr>
+                            <th>P1 \ P2</th>
+                            {dihybrid.g2.map((gm, idx) => (
+                              <th key={`${gm}-${idx}`} className="text-center font-bold">
+                                {gm}
+                              </th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {dihybrid.grid.map((row, rIdx) => (
+                            <tr key={rIdx}>
+                              <th className="font-bold">{dihybrid.g1[rIdx]}</th>
+                              {row.map((cell, cIdx) => (
+                                <td key={cIdx} className="font-semibold">
+                                  {cell}
+                                </td>
+                              ))}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    <dl className="tiles">
+                      <div className="tile">
+                        <dt>Tall · Round</dt>
+                        <dd style={{ color: 'var(--accent)' }}>{dihybrid.tallRound}/16</dd>
+                      </div>
+                      <div className="tile">
+                        <dt>Tall · Wrinkled</dt>
+                        <dd>{dihybrid.tallWrinkled}/16</dd>
+                      </div>
+                      <div className="tile">
+                        <dt>Dwarf · Round</dt>
+                        <dd>{dihybrid.dwarfRound}/16</dd>
+                      </div>
+                      <div className="tile">
+                        <dt>Dwarf · Wrinkled</dt>
+                        <dd>{dihybrid.dwarfWrinkled}/16</dd>
+                      </div>
+                    </dl>
+                  </>
+                )}
               </div>
             </div>
 
             <div className="block">
               <div className="block__side">
                 <h3>DNA → mRNA → Polypeptide</h3>
-                <p>Enter a template strand (A, T, G, C) or load a clinical sequence preset.</p>
+                <p>Tap any DNA base chip on the right to simulate a point mutation against baseline, or load a preset.</p>
                 <div className="mt-4 flex flex-col gap-2">
                   {DNA_PRESETS.map((pr) => (
                     <button
                       key={pr.label}
                       type="button"
-                      onClick={() => setDnaInput(pr.dna)}
+                      onClick={() => {
+                        setDnaInput(pr.dna);
+                        setDnaBaseline(pr.dna);
+                      }}
                       className="btn btn--sm justify-start"
                     >
                       {pr.label}
@@ -1877,11 +2409,48 @@ export const BiologyLabScreen: React.FC<{
                   {dnaResult.dnaTriplets.map((tri, idx) => {
                     const mrna = dnaResult.mrnaTriplets[idx];
                     const aa = dnaResult.aminoAcids[idx];
+                    const baseAa = dnaResult.baseAminoAcids[idx];
+                    const mutType =
+                      baseAa && baseAa !== aa
+                        ? aa === 'STOP'
+                          ? 'Nonsense STOP'
+                          : 'Missense'
+                        : dnaBaseline.replace(/[^ATGC]/gi, '').slice(idx * 3, idx * 3 + 3).toUpperCase() !== tri &&
+                          baseAa === aa
+                        ? 'Silent'
+                        : null;
+                    const cycleBase = (bIdx: number) => {
+                      const order = ['A', 'T', 'G', 'C'];
+                      const chars = dnaResult.clean.split('');
+                      const absIdx = idx * 3 + bIdx;
+                      const nextBase = order[(order.indexOf(chars[absIdx]) + 1) % order.length];
+                      chars[absIdx] = nextBase;
+                      const grouped = chars.join('').match(/.{1,3}/g)?.join(' ') || chars.join('');
+                      setDnaInput(grouped);
+                    };
                     return (
                       <div key={`${tri}-${idx}`} className="tile">
-                        <dt>
-                          DNA {tri} → mRNA {mrna}
+                        <dt className="flex flex-wrap items-center justify-between gap-1">
+                          <span>mRNA {mrna}</span>
+                          {mutType && (
+                            <span className="font-mono text-[10px] font-bold text-[var(--accent-ink)]">
+                              {mutType}
+                            </span>
+                          )}
                         </dt>
+                        <div className="my-1.5 flex gap-1">
+                          {tri.split('').map((b, bIdx) => (
+                            <button
+                              key={bIdx}
+                              type="button"
+                              onClick={() => cycleBase(bIdx)}
+                              title="Tap to mutate base (A→T→G→C)"
+                              className="rounded border border-[var(--line-2)] bg-white px-2 py-0.5 font-mono text-xs font-bold text-[var(--ink)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                            >
+                              {b}
+                            </button>
+                          ))}
+                        </div>
                         <dd style={{ color: 'var(--accent)' }}>{aa}</dd>
                       </div>
                     );

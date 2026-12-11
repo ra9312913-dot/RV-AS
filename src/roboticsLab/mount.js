@@ -1,7 +1,8 @@
 // Robotics Lab — Slate Editorial Hardware Suite (top-button page navigation, green workbench mat, Learn Arduino book + C++ studio, <500 MB RAM budget, zero price table).
 import { Viewer } from './core/viewer.js';
 import { BOARDS as RAW_BOARDS } from './boards/index.js';
-import { SHARED_THUMBS } from './core/thumbCache.js';
+import { hydrateThumbCache, setCachedThumb, SHARED_THUMBS } from './core/thumbCache.js';
+import { isLowRamDevice } from '../utils/deviceMemory';
 import { initLab } from './lab/lab.js';
 import { initLearnArduino } from './arduinoCourse.js';
 
@@ -335,6 +336,7 @@ export function mountRoboticsLab(rootEl, opts = {}) {
   let viewerInView = true;
   let labInView = false;
   let markers = [];
+  let legendRowMap = new Map();
   const best = readStore('boards.quiz.best');
   const bestTime = readStore('boards.asm.best');
   let labHandle = null;
@@ -579,7 +581,7 @@ export function mountRoboticsLab(rootEl, opts = {}) {
   }
 
   function renderLegend() {
-    const def = state.def; if (!def) { el.legend.innerHTML = ''; return; }
+    const def = state.def; if (!def) { el.legend.innerHTML = ''; legendRowMap = new Map(); return; }
     const order = partOrder(def);
     el.legend.innerHTML = `
       <div class="panel__top">
@@ -588,6 +590,10 @@ export function mountRoboticsLab(rootEl, opts = {}) {
       </div>
       <ol class="legend__list">${order.map((id, i) => `
         <li><button type="button" class="legend__item" data-part="${esc(id)}" data-from="legend"><span class="chip chip--sm">${i + 1}</span><span>${esc(partName(def, id))}</span></button></li>`).join('')}</ol>`;
+    legendRowMap = new Map();
+    for (const btn of $$('.legend__item', el.legend)) {
+      if (btn.dataset.part) legendRowMap.set(btn.dataset.part, btn);
+    }
   }
 
   function renderQuiz() {
@@ -677,18 +683,21 @@ export function mountRoboticsLab(rootEl, opts = {}) {
         <button type="button" class="marker__btn" data-part="${esc(id)}" data-from="marker" aria-label="${esc(`${i + 1}. ${partName(def, id)}`)}">${i + 1}</button>
         <span class="marker__name" aria-hidden="true">${esc(partName(def, id))}</span>
       </div>`)).join('');
-    markers = $$('.marker', el.markers).map((n) => ({ id: n.dataset.marker, el: n, vis: null }));
-    for (const b of $$('.legend__item', el.legend)) { b.classList.remove('is-far'); b.title = ''; }
+    markers = $$('.marker', el.markers).map((n) => ({ id: n.dataset.marker, el: n, vis: null, tx: NaN, ty: NaN }));
+    for (const b of legendRowMap.values()) { b.classList.remove('is-far'); b.title = ''; }
   }
 
-  const legendRow = (id) => $$('.legend__item', el.legend).find((b) => b.dataset.part === id) || null;
+  const legendRow = (id) => legendRowMap.get(id) || null;
   function updateMarkers() {
     if (!viewer || !state.labels || state.quiz || state.assembling || state.ready !== state.def) return;
     for (const m of markers) {
       let p = null;
       try { p = viewer.project(m.id); } catch { p = null; }
       const vis = !!(p && p.visible && Number.isFinite(p.x) && Number.isFinite(p.y));
-      if (vis) m.el.style.transform = `translate3d(${p.x.toFixed(1)}px, ${p.y.toFixed(1)}px, 0)`;
+      if (vis && (Math.abs(p.x - m.tx) >= 0.4 || Math.abs(p.y - m.ty) >= 0.4 || Number.isNaN(m.tx))) {
+        m.tx = p.x; m.ty = p.y;
+        m.el.style.transform = `translate3d(${p.x.toFixed(1)}px, ${p.y.toFixed(1)}px, 0)`;
+      }
       if (vis !== m.vis) {
         m.vis = vis; m.el.classList.toggle('is-off', !vis);
         const row = legendRow(m.id);
@@ -698,7 +707,7 @@ export function mountRoboticsLab(rootEl, opts = {}) {
   }
   function hotPart(id, named = false) {
     for (const m of markers) { const on = !!id && m.id === id; m.el.classList.toggle('is-hot', on); m.el.classList.toggle('is-named', on && named); }
-    for (const b of $$('.legend__item', el.legend)) b.classList.toggle('is-hot', !!id && b.dataset.part === id);
+    for (const b of legendRowMap.values()) b.classList.toggle('is-hot', !!id && b.dataset.part === id);
   }
 
   function hideTip() { tipKey = ''; el.tip.classList.remove('is-on'); el.tip.setAttribute('aria-hidden', 'true'); }
@@ -973,15 +982,22 @@ export function mountRoboticsLab(rootEl, opts = {}) {
     if (state.part && boardReady() && !state.quiz && !state.assembling) viewer.focus(state.part, false);
   }
 
-  // Sequential zero-spike 3D board thumbnails (reused across Rail, Compare & Workbench palette)
-  function startBoardThumbs() {
+  // Sequential zero-spike 3D board thumbnails (reused across Rail, Compare & Workbench palette, persisted in IndexedDB)
+  async function startBoardThumbs() {
     if (thumbsStarted || destroyed || !viewer) return;
     thumbsStarted = true;
+    await hydrateThumbCache();
+    if (destroyed || !viewer) return;
+    for (const d of BOARDS) {
+      const cached = SHARED_THUMBS.get('board:' + d.id);
+      if (cached) applyThumbToDom(d.id, cached);
+    }
     const q = BOARDS.filter((d) => !SHARED_THUMBS.has('board:' + d.id));
     if (!q.length) return;
+    const gapMs = isLowRamDevice() ? 300 : 160;
     const next = () => {
       if (destroyed || !viewer || !q.length) return;
-      if (!viewerInView || state.assembling) {
+      if (!viewerInView || state.assembling || viewer.dragging) {
         trackTimer(setTimeout(next, 600));
         return;
       }
@@ -989,14 +1005,14 @@ export function mountRoboticsLab(rootEl, opts = {}) {
       enqueue(async () => {
         if (destroyed || !viewer) return;
         try {
-          const url = await viewer.thumbnail(d, { w: 240, h: 156, view: 'iso' });
+          const url = await viewer.thumbnail(d, { w: 180, h: 117, view: 'iso' });
           if (url && !destroyed) {
-            SHARED_THUMBS.set('board:' + d.id, url);
+            setCachedThumb('board:' + d.id, url);
             applyThumbToDom(d.id, url);
           }
         } catch {}
       }).finally(() => {
-        if (!destroyed && q.length) trackTimer(setTimeout(next, 180));
+        if (!destroyed && q.length) trackTimer(setTimeout(next, gapMs));
       });
     };
     trackTimer(setTimeout(next, 500));
@@ -1273,7 +1289,7 @@ export function mountRoboticsLab(rootEl, opts = {}) {
     renderCompare();
     initLegendHover();
     try {
-      const lowMem = typeof navigator !== 'undefined' && navigator.deviceMemory && navigator.deviceMemory <= 4;
+      const lowMem = isLowRamDevice();
       viewer = new Viewer(el.viewer, { maxPixelRatio: lowMem ? 1.0 : 1.25, shadowSize: 512 });
     } catch (err) {
       console.error(`[${SITE}] 3D failed to start`, err);

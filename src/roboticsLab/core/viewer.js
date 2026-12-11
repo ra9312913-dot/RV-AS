@@ -1,6 +1,8 @@
 // Viewer: studio scene, lighting, camera, hover / click picking for one board at a time.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { isLowRamDevice } from '../../utils/deviceMemory';
+import { encodeCanvasThumb } from './thumbCache.js';
 
 const VIEWS = {
   iso: [-0.5, 0.62, 0.78], top: [0, 1, 0.0015], bottom: [0, -1, 0.0015],
@@ -42,13 +44,16 @@ export class Viewer {
     this.frame = { top: 0, right: 0, bottom: 0, left: 0 };
     this.locked = false;          // true → the viewer's own hover / click picking is off (a tool such as Assembly owns the pointer)
     this.env = null;              // optional lab environment (js/core/labscene.js)
-    const lowMem = typeof navigator !== 'undefined' && navigator.deviceMemory && navigator.deviceMemory <= 4;
+    const lowMem = (this.lowMem = isLowRamDevice());
     const r = this.renderer = new THREE.WebGLRenderer({ antialias: !lowMem, alpha: true, powerPreference: 'default' });
     r.setPixelRatio(Math.min(window.devicePixelRatio || 1, opts.maxPixelRatio || (lowMem ? 1.0 : 1.25)));
     r.setClearColor(0x000000, 0);
     r.outputColorSpace = THREE.SRGBColorSpace;
     r.toneMapping = THREE.NeutralToneMapping; r.toneMappingExposure = 0.96;
-    r.shadowMap.enabled = true; r.shadowMap.type = THREE.PCFSoftShadowMap;
+    r.shadowMap.enabled = true;
+    r.shadowMap.type = lowMem ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
+    r.shadowMap.autoUpdate = false;
+    r.shadowMap.needsUpdate = true;
     Object.assign(r.domElement.style, { display: 'block', width: '100%', height: '100%', touchAction: 'none', outline: 'none' });
     container.appendChild(r.domElement);
 
@@ -146,17 +151,24 @@ export class Viewer {
     camera.updateProjectionMatrix();
   }
 
+  invalidateShadows() {
+    if (this.renderer?.shadowMap?.enabled) {
+      this.renderer.shadowMap.needsUpdate = true;
+    }
+  }
+
   // ───────── board lifecycle ─────────
   async show(def) {
     this._emit('loading', true);
     await new Promise(r => setTimeout(r, 30));
     let built;
-    try { built = def.build({ quality: 0.55 }); } catch (e) { this._emit('loading', false); throw e; }
+    try { built = def.build({ quality: this.lowMem ? 0.38 : 0.55 }); } catch (e) { this._emit('loading', false); throw e; }
     this._unload();
     this._mount(built);
     this.def = def;
     this.focusId = null; this._setHover(null); this.selBox.visible = false;
     this._goto(this._viewPose(this.viewName), 0);
+    this.invalidateShadows();
     this.dirty = true;
     this._emit('loading', false);
     return built;
@@ -172,6 +184,7 @@ export class Viewer {
     this.center = new THREE.Vector3(0, sz.y * 0.4, 0);
     this.radius = 0.5 * Math.hypot(built.w, built.h, sz.y * 0.6);
     this._fitLights();
+    this.invalidateShadows();
     this.env?.setBoard?.(built, this);
   }
   _unload() {
@@ -309,6 +322,8 @@ export class Viewer {
     this._rafId = requestAnimationFrame(this._loop);
     const dt = Math.min(0.1, (now - (this._last || now)) / 1000); this._last = now;
     this._emit('tick', { now, dt });
+
+    let interactive = !!(this.anim || this.dragging);
     if (this.anim) {
       const an = this.anim, k = ease(Math.min(1, (now - an.t0) / an.dur));
       const s = new THREE.Spherical(an.a.radius + (an.b.radius - an.a.radius) * k, an.a.phi + (an.b.phi - an.a.phi) * k, an.a.theta + an.dth * k);
@@ -318,13 +333,32 @@ export class Viewer {
       if (k >= 1) this.anim = null;
       this.dirty = true;
     } else {
-      this.controls.autoRotate = this.autoRotate && !this.dragging && !this.focusId; this.controls.autoRotateSpeed = 0.7;
-      this.controls.update();
+      const rotActive = this.autoRotate && !this.dragging && !this.focusId;
+      this.controls.autoRotate = rotActive; this.controls.autoRotateSpeed = 0.7;
+      if (!this.lowMem || !rotActive || this.dragging || now - (this._lastRenderAt || 0) >= 33) {
+        if (this.controls.update()) {
+          this.dirty = true;
+          if (!rotActive || this.dragging) interactive = true;
+        }
+      }
     }
-    if (this.locked) this.pickDirty = false;
-    if (this.pickDirty && !this.dragging && !this.anim) { this.pickDirty = false; const h = this._pick(); this._setHover(h && (h.id || h.pin) ? h : null); }
-    if (this.dirty && this.board) {
+    if (this.locked) {
+      this.pickDirty = false;
+      if (this.dirty && now - (this._lastAsmShadow || 0) >= 140) {
+        this._lastAsmShadow = now;
+        this.invalidateShadows();
+      }
+    }
+    const hoverCooldown = this.lowMem ? 80 : 35;
+    if (this.pickDirty && !this.dragging && !this.anim && now - (this._lastPickAt || 0) >= hoverCooldown) {
+      this.pickDirty = false;
+      this._lastPickAt = now;
+      const h = this._pick(); this._setHover(h && (h.id || h.pin) ? h : null);
+    }
+    const due = !this.lowMem || interactive || !this.autoRotate || now - (this._lastRenderAt || 0) >= 33;
+    if (this.dirty && this.board && due) {
       this.dirty = false;
+      this._lastRenderAt = now;
       this.renderer.render(this.scene, this.camera);
       this._emit('frame');
     }
@@ -363,12 +397,12 @@ export class Viewer {
     this.handlers = {};
   }
 
-  // ───────── thumbnails (low-memory spike, 240x156 @ quality 0.28) ─────────
-  async thumbnail(def, { w = 240, h = 156, view = 'iso' } = {}) {
+  // ───────── thumbnails (low-memory spike, WebP encoded & cached in IndexedDB) ─────────
+  async thumbnail(def, { w = 180, h = 117, view = 'iso' } = {}) {
     if (this._disposed) return false;
     await new Promise(r => setTimeout(r, 16));
     if (this._disposed) return false;
-    const built = def.build({ quality: 0.28 });
+    const built = def.build({ quality: 0.24 });
     const save = { board: this.board, center: this.center, radius: this.radius, W: this.W, H: this.H, frame: this.frame, pr: this.renderer.getPixelRatio(),
       pos: this.camera.position.clone(), tgt: this.controls.target.clone(), anim: this.anim };
     if (save.board) save.board.group.visible = false;
@@ -378,9 +412,10 @@ export class Viewer {
     const pose = this._viewPose(view); this.camera.position.copy(pose.pos); this.camera.lookAt(pose.target);
     this.hoverBox.visible = this.selBox.visible = false;
     const bg = this.scene.background; this.scene.background = null; this.env?.setVisible?.(false); this.ground.visible = true;
+    this.invalidateShadows();
     this.renderer.render(this.scene, this.camera);
     this.scene.background = bg; this.env?.setVisible?.(true);
-    const url = this.renderer.domElement.toDataURL('image/png');
+    const url = encodeCanvasThumb(this.renderer.domElement);
     built.group.remove(this.hoverBox, this.selBox); this.holder.remove(built.group); built.dispose();
     this.board = save.board; this.center = save.center; this.radius = save.radius; this.frame = save.frame;
     this.renderer.setPixelRatio(save.pr); this.W = save.W; this.H = save.H; this.renderer.setSize(save.W, save.H, false); this._applyFrame();
@@ -388,6 +423,7 @@ export class Viewer {
       this.board.group.visible = true; this.board.group.add(this.hoverBox, this.selBox); this._fitLights(); this.env?.setBoard?.(this.board, this);
       this.camera.position.copy(save.pos); this.controls.target.copy(save.tgt); this.camera.lookAt(save.tgt); this.anim = save.anim;
       this._setBox(this.selBox, this.focusId);
+      this.invalidateShadows();
       this.renderer.render(this.scene, this.camera);
     }
     return url;

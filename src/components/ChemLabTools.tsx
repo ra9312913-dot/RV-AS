@@ -3,10 +3,12 @@ import {
   Atom,
   Calculator,
   CheckCircle2,
+  Flame,
   Gauge,
   Grid3X3,
   RotateCcw,
   Scale,
+  Search,
 } from 'lucide-react';
 import {
   CATEGORY_COLORS,
@@ -18,13 +20,15 @@ import {
   type ElementCategory,
   type PeriodicElement,
 } from '../utils/periodicTableData';
+import { RICH_ELEMENT_BY_Z, LATTICE_NAMES } from '../utils/periodicTableRichData';
+import { REACTION_DB_LITE, type ReactionDatasetKind } from '../utils/reactionDbLite';
 
 interface ChemLabToolsProps {
   onToast: (msg: string) => void;
   onLogJournal: (module: string, action: string, observation: string) => void;
 }
 
-type ChemToolTab = 'periodic' | 'balancer' | 'gaslaws' | 'vsepr';
+type ChemToolTab = 'periodic' | 'balancer' | 'kinetics' | 'gaslaws' | 'vsepr';
 
 const SAMPLE_FORMULAS = [
   'H2SO4',
@@ -143,6 +147,44 @@ export const ChemLabTools: React.FC<ChemLabToolsProps> = ({ onToast, onLogJourna
   const [showLonePairs, setShowLonePairs] = useState<boolean>(true);
   const [dragOrigin, setDragOrigin] = useState<{ x: number; y: number; yaw: number; pitch: number } | null>(null);
 
+  // ---------- 5. Reaction Kinetics & Energetics (hesther/reactiondatabase) ----------
+  const [rxnFilter, setRxnFilter] = useState<'all' | ReactionDatasetKind>('all');
+  const [rxnSearch, setRxnSearch] = useState<string>('');
+  const [selectedRxnId, setSelectedRxnId] = useState<string>(REACTION_DB_LITE[0].id);
+  const [rxnTempK, setRxnTempK] = useState<number>(298);
+  const [catalystDropKj, setCatalystDropKj] = useState<number>(0);
+
+  const filteredReactions = useMemo(() => {
+    const q = rxnSearch.trim().toLowerCase();
+    return REACTION_DB_LITE.filter((r) => {
+      if (rxnFilter !== 'all' && r.dataset !== rxnFilter) return false;
+      if (!q) return true;
+      return (
+        r.eqFormula.toLowerCase().includes(q) ||
+        r.mechanism.toLowerCase().includes(q) ||
+        r.smilesClean.toLowerCase().includes(q)
+      );
+    });
+  }, [rxnFilter, rxnSearch]);
+
+  const activeRxn = useMemo(
+    () => REACTION_DB_LITE.find((r) => r.id === selectedRxnId) || filteredReactions[0] || REACTION_DB_LITE[0],
+    [selectedRxnId, filteredReactions]
+  );
+
+  const effectiveEaKj = Math.max(2, +(activeRxn.eaKj - catalystDropKj).toFixed(1));
+  const arrheniusRatio = useMemo(() => {
+    // k(T) / k(298) = exp(-(Ea*1000/8.314)*(1/T - 1/298))
+    const expo = -(effectiveEaKj * 1000 / 8.31446) * (1 / rxnTempK - 1 / 298);
+    if (expo > 18) return '> 10⁷×';
+    if (expo < -18) return '< 10⁻⁷×';
+    const val = Math.exp(expo);
+    if (val >= 1000) return `${val.toExponential(2)}×`;
+    if (val >= 10) return `${val.toFixed(1)}×`;
+    if (val >= 0.01) return `${val.toFixed(2)}×`;
+    return `${val.toExponential(2)}×`;
+  }, [effectiveEaKj, rxnTempK]);
+
   const activeShape = useMemo(
     () => VSEPR_SHAPES.find((s) => s.id === vseprId) || VSEPR_SHAPES[0],
     [vseprId]
@@ -195,6 +237,7 @@ export const ChemLabTools: React.FC<ChemLabToolsProps> = ({ onToast, onLogJourna
           [
             { id: 'periodic', label: 'Periodic Table & Molar Mass', icon: Grid3X3 },
             { id: 'balancer', label: 'Equation Balancer', icon: Scale },
+            { id: 'kinetics', label: 'Reaction Kinetics & Barriers', icon: Flame },
             { id: 'gaslaws', label: 'Gas Laws (PV = nRT)', icon: Gauge },
             { id: 'vsepr', label: 'VSEPR 3D Shapes', icon: Atom },
           ] as const
@@ -309,10 +352,20 @@ export const ChemLabTools: React.FC<ChemLabToolsProps> = ({ onToast, onLogJourna
                   <div className="font-mono text-[11px] text-slate-300">
                     {selectedEl.config}
                   </div>
-                  <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-400">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-400">
                     <span>{CATEGORY_COLORS[selectedEl.cat].label}</span>
                     {selectedEl.en !== undefined && (
-                      <span className="font-mono">EN (Pauling): {selectedEl.en}</span>
+                      <span className="font-mono">EN: {selectedEl.en}</span>
+                    )}
+                    {RICH_ELEMENT_BY_Z[selectedEl.z]?.meltK !== undefined && (
+                      <span className="font-mono">
+                        Tm: {RICH_ELEMENT_BY_Z[selectedEl.z].meltK} K
+                      </span>
+                    )}
+                    {RICH_ELEMENT_BY_Z[selectedEl.z]?.lattice && (
+                      <span className="font-mono text-amber-300">
+                        {LATTICE_NAMES[RICH_ELEMENT_BY_Z[selectedEl.z].lattice!] || RICH_ELEMENT_BY_Z[selectedEl.z].lattice}
+                      </span>
                     )}
                     <button
                       type="button"
@@ -1063,6 +1116,239 @@ export const ChemLabTools: React.FC<ChemLabToolsProps> = ({ onToast, onLogJourna
                 <div className="font-mono text-sm font-bold">{activeShape.lonePairs}</div>
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* 5. REACTION KINETICS & ACTIVATION BARRIERS (hesther/reactiondatabase) */}
+      {/* ===================================================================== */}
+      {subTab === 'kinetics' && (
+        <div className="grid gap-4 lg:grid-cols-[1.15fr_1fr]">
+          <div className="chem-stage flex flex-col justify-between gap-4 p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-base font-bold text-[var(--chem-stage-ink)]">
+                  Reaction Energy Profile &amp; Arrhenius Kinetics
+                </h3>
+                <p className="text-xs text-[var(--chem-stage-mute)]">
+                  Quantum CCSD activation barriers (E2/S<sub>N</sub>2), Rad-6-RE enthalpies &amp; rate constants.
+                </p>
+              </div>
+              <span className="rounded-lg border border-[var(--chem-stage-border)] bg-[var(--card)] px-2.5 py-1 font-mono text-[11px] font-bold text-[var(--or)]">
+                {activeRxn.mechanism}
+              </span>
+            </div>
+
+            {/* Reaction Coordinate SVG Profile */}
+            {(() => {
+              const reactY = 125;
+              const peakH = Math.min(92, Math.max(18, effectiveEaKj * 0.45));
+              const peakY = Math.max(22, reactY - peakH);
+              const prodShift = Math.max(-42, Math.min(42, activeRxn.dhKj * 0.25));
+              const prodY = Math.max(45, Math.min(168, reactY + prodShift));
+              const uncatPeakY = Math.max(18, reactY - Math.min(96, Math.max(18, activeRxn.eaKj * 0.45)));
+              const curvePath = `M 38 ${reactY} C 95 ${reactY}, 115 ${peakY}, 160 ${peakY} C 205 ${peakY}, 225 ${prodY}, 282 ${prodY}`;
+              const uncatPath = `M 38 ${reactY} C 95 ${reactY}, 115 ${uncatPeakY}, 160 ${uncatPeakY} C 205 ${uncatPeakY}, 225 ${prodY}, 282 ${prodY}`;
+
+              return (
+                <svg viewBox="0 0 320 195" className="w-full rounded-2xl border border-[var(--chem-stage-border)] bg-[var(--card)]">
+                  <line x1="28" y1="16" x2="28" y2="176" stroke="var(--mute)" strokeWidth="1.2" />
+                  <line x1="28" y1="176" x2="302" y2="176" stroke="var(--mute)" strokeWidth="1.2" />
+                  <text x="14" y="96" fontSize="8.5" fill="var(--mute)" transform="rotate(-90 14 96)" textAnchor="middle">
+                    Potential Energy (kJ/mol)
+                  </text>
+                  <text x="165" y="190" fontSize="8.5" fill="var(--mute)" textAnchor="middle">
+                    Reaction Coordinate
+                  </text>
+
+                  {/* Baseline & Product dotted reference */}
+                  <line x1="38" y1={reactY} x2="285" y2={reactY} stroke="var(--line)" strokeDasharray="3 3" strokeWidth="1.2" />
+
+                  {/* Uncatalyzed Ghost Curve when catalyst applied */}
+                  {catalystDropKj > 0 && (
+                    <path d={uncatPath} fill="none" stroke="#94a3b8" strokeDasharray="4 3" strokeWidth="1.8" />
+                  )}
+
+                  {/* Active Reaction Coordinate Curve */}
+                  <path d={curvePath} fill="none" stroke="#ff6b1a" strokeWidth="3" strokeLinecap="round" />
+
+                  {/* Activation Energy Vertical Marker */}
+                  <line x1="160" y1={peakY} x2="160" y2={reactY} stroke="#0284c7" strokeWidth="1.6" strokeDasharray="3 2" />
+                  <circle cx="160" cy={peakY} r="4.5" fill="#ff6b1a" stroke="#ffffff" strokeWidth="1.2" />
+                  <text x="160" y={Math.max(14, peakY - 7)} textAnchor="middle" fontSize="9" fontWeight="800" fill="#ff6b1a">
+                    TS‡ (Ea = {effectiveEaKj} kJ/mol)
+                  </text>
+
+                  {/* ΔH Marker */}
+                  <line x1="265" y1={reactY} x2="265" y2={prodY} stroke={activeRxn.dhKj < 0 ? '#16a34a' : '#dc2626'} strokeWidth="2" />
+                  <text
+                    x="270"
+                    y={(reactY + prodY) / 2 + 3}
+                    fontSize="8.5"
+                    fontWeight="700"
+                    fill={activeRxn.dhKj < 0 ? '#16a34a' : '#dc2626'}
+                  >
+                    ΔH {activeRxn.dhKj > 0 ? `+${activeRxn.dhKj}` : activeRxn.dhKj}
+                  </text>
+
+                  <text x="58" y={reactY - 6} fontSize="8.5" fontWeight="700" fill="var(--ink)" textAnchor="middle">
+                    Reactants
+                  </text>
+                  <text x="242" y={prodY - 7} fontSize="8.5" fontWeight="700" fill="var(--ink)" textAnchor="middle">
+                    Products
+                  </text>
+                </svg>
+              );
+            })()}
+
+            {/* LCD Formula & SMILES Readout */}
+            <div className="chem-lcd space-y-1.5 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  {activeRxn.dataset.toUpperCase()} ENTRY · {activeRxn.id}
+                </span>
+                <span className="font-mono text-xs font-bold text-emerald-400 tabular-nums">
+                  Rel. Rate k({rxnTempK}K)/k(298K) = {arrheniusRatio}
+                </span>
+              </div>
+              <div className="font-mono text-sm font-bold text-amber-300">{activeRxn.eqFormula}</div>
+              <div className="break-all font-mono text-[10px] text-slate-300">
+                SMILES: {activeRxn.smilesClean}
+              </div>
+              <div className="text-[11px] text-slate-400">{activeRxn.notes}</div>
+            </div>
+
+            {/* Temperature & Catalyst Controls */}
+            <div className="chem-bench-floor -mx-5 -mb-5 grid gap-3 p-4 sm:grid-cols-2">
+              <div>
+                <div className="mb-1 flex justify-between font-mono text-xs font-semibold tabular-nums">
+                  <span>Temperature (T)</span>
+                  <span className="text-[var(--or)]">{rxnTempK} K ({rxnTempK - 273} °C)</span>
+                </div>
+                <input
+                  type="range"
+                  min={200}
+                  max={900}
+                  step={10}
+                  value={rxnTempK}
+                  onChange={(e) => setRxnTempK(parseInt(e.target.value, 10))}
+                  className="w-full accent-[var(--or)]"
+                />
+              </div>
+              <div>
+                <div className="mb-1 flex justify-between font-mono text-xs font-semibold tabular-nums">
+                  <span>Catalyst ΔEa Lowering</span>
+                  <span className="text-[var(--or)]">-{catalystDropKj} kJ/mol</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={50}
+                  step={2}
+                  value={catalystDropKj}
+                  onChange={(e) => setCatalystDropKj(parseInt(e.target.value, 10))}
+                  className="w-full accent-[var(--or)]"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Right Selector & Actions */}
+          <div className="slate-card flex flex-col gap-3 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-bold">Reaction Database Explorer ({filteredReactions.length})</h3>
+              <button
+                type="button"
+                onClick={() => {
+                  onLogJournal(
+                    'Reaction Kinetics',
+                    `${activeRxn.mechanism}: ${activeRxn.eqFormula}`,
+                    `Ea=${effectiveEaKj} kJ/mol (${activeRxn.eaKcal} kcal/mol) · T=${rxnTempK}K (${arrheniusRatio})`
+                  );
+                  onToast('Reaction kinetics logged to Journal');
+                }}
+                className="slate-btn-or min-h-[34px] rounded-xl px-3 text-xs font-semibold whitespace-nowrap"
+              >
+                Log to Journal
+              </button>
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              {(
+                [
+                  { id: 'all', label: 'All (42)' },
+                  { id: 'e2sn2', label: 'SN2 / E2' },
+                  { id: 'lograte', label: 'LogRate (k)' },
+                  { id: 'rad6re', label: 'Rad-6-RE (ΔH)' },
+                ] as const
+              ).map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setRxnFilter(f.id)}
+                  className={`min-h-[32px] rounded-lg px-2.5 text-[11px] font-semibold ${
+                    rxnFilter === f.id ? 'slate-btn-inv' : 'slate-btn'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-[var(--mute)]" />
+              <input
+                type="text"
+                value={rxnSearch}
+                onChange={(e) => setRxnSearch(e.target.value)}
+                placeholder="Search formula, SN2, E2, Br, H2O..."
+                className="slate-input min-h-[36px] w-full pl-8 pr-3 text-xs"
+              />
+            </div>
+
+            <div className="max-h-[290px] space-y-1.5 overflow-y-auto pr-1">
+              {filteredReactions.map((r) => {
+                const isSel = r.id === activeRxn.id;
+                return (
+                  <button
+                    key={r.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedRxnId(r.id);
+                      setCatalystDropKj(0);
+                    }}
+                    className={`flex w-full flex-col items-start gap-0.5 rounded-xl border p-2.5 text-left transition ${
+                      isSel
+                        ? 'border-[var(--or)] bg-[var(--inv)] text-[var(--invt)]'
+                        : 'border-[var(--line)] bg-[var(--card2)] hover:border-[var(--or)]'
+                    }`}
+                  >
+                    <div className="flex w-full items-center justify-between gap-2 font-mono text-[11px]">
+                      <span className="font-bold text-[var(--or)]">{r.mechanism}</span>
+                      <span className="tabular-nums opacity-85">
+                        Ea {r.eaKj} kJ · {r.logRate !== undefined ? `log k=${r.logRate}` : `ΔH=${r.dhKj} kJ`}
+                      </span>
+                    </div>
+                    <div className="font-mono text-xs font-bold">{r.eqFormula}</div>
+                  </button>
+                );
+              })}
+            </div>
+
+            {activeRxn.balancerEq && (
+              <button
+                type="button"
+                onClick={() => {
+                  setEqInput(activeRxn.balancerEq!);
+                  setSubTab('balancer');
+                  onToast('Loaded reaction into Equation Balancer');
+                }}
+                className="slate-btn-inv min-h-[38px] w-full rounded-xl px-3 text-xs font-semibold"
+              >
+                Send to Algebraic Equation Balancer →
+              </button>
+            )}
           </div>
         </div>
       )}
