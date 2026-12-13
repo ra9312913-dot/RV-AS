@@ -5,6 +5,8 @@ import {
   BookOpen,
   BookText,
   Bot,
+  Brain,
+  Briefcase,
   CalendarDays,
   ClipboardCheck,
   Clock,
@@ -14,6 +16,7 @@ import {
   Feather,
   FlaskConical,
   Gauge,
+  Globe2,
   Hexagon,
   LineChart,
   Microscope,
@@ -22,6 +25,7 @@ import {
   Settings as SettingsIcon,
   Sigma,
   TestTube2,
+  TrendingUp,
 } from 'lucide-react';
 import type { AppSettings, RouteEntry, Subject } from '../types';
 import { ScratchPadModal, type ScratchSubjectId } from '../components/ScratchPadModal';
@@ -178,6 +182,41 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       label: 'India Old Maps',
       icon: <Compass className="h-[28px] w-[28px]" />,
       route: { name: 'oldmaps', title: 'Old Maps India' },
+    },
+    {
+      key: 'appliedmath',
+      tileClass: 'slate-t23',
+      label: 'Applied Math Lab',
+      icon: <Sigma className="h-[28px] w-[28px]" />,
+      route: { name: 'appliedmath', title: 'Applied Math Lab' },
+    },
+    {
+      key: 'accountancy',
+      tileClass: 'slate-t25',
+      label: 'Accountancy Lab',
+      icon: <Briefcase className="h-[28px] w-[28px]" />,
+      route: { name: 'accountancy', title: 'Accountancy Lab' },
+    },
+    {
+      key: 'economics',
+      tileClass: 'slate-t26',
+      label: 'Economics Lab',
+      icon: <TrendingUp className="h-[28px] w-[28px]" />,
+      route: { name: 'economics', title: 'Economics Lab' },
+    },
+    {
+      key: 'humanities',
+      tileClass: 'slate-t27',
+      label: 'Humanities Lab',
+      icon: <Globe2 className="h-[28px] w-[28px]" />,
+      route: { name: 'humanities', title: 'Humanities Lab' },
+    },
+    {
+      key: 'psychology',
+      tileClass: 'slate-t28',
+      label: 'Psychology Lab',
+      icon: <Brain className="h-[28px] w-[28px]" />,
+      route: { name: 'psychology', title: 'Psychology Lab' },
     },
     {
       key: 'search',

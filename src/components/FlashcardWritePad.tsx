@@ -6,9 +6,22 @@ import { renderStroke } from '../utils/canvasRender';
 import { recognizeStrokesOffline } from '../ocr/handwritingOcr';
 import {
   createStylusGuardState,
+  hasLockedDrawingPointer,
+  initGlobalStylusMonitor,
+  isContactOversized,
   isHardwareStylusEvent,
+  isPointerLockedForDrawing,
+  isStylusEraserEvent,
+  lockPointerForDrawing,
+  markHardwareStylusActivity,
+  noteStylusHoverEvent,
+  releaseLockedPointer,
   resolveCanvasPointerAction,
+  safeCoalescedEvents,
+  touchDrawActivity,
+  usePalmSensitivity,
 } from '../utils/stylusInput';
+import { PalmSensitivitySlider } from './PalmSensitivitySlider';
 
 interface FlashcardWritePadProps {
   label: string;
@@ -72,6 +85,7 @@ export const FlashcardWritePad: React.FC<FlashcardWritePadProps> = ({
   const [tool, setTool] = useState<InkTool>('pen');
   const [ocrBusy, setOcrBusy] = useState(false);
   const [palmHinted, setPalmHinted] = useState(false);
+  const [palmThreshold] = usePalmSensitivity();
   const lastOcrSigRef = useRef<string>('');
 
   const composite = useCallback((live?: Stroke | null) => {
@@ -107,6 +121,10 @@ export const FlashcardWritePad: React.FC<FlashcardWritePadProps> = ({
 
     drawIndexCardLines(ctx);
     ctx.drawImage(inkCanvas, 0, 0);
+  }, []);
+
+  useEffect(() => {
+    initGlobalStylusMonitor();
   }, []);
 
   useEffect(() => {
@@ -174,8 +192,45 @@ export const FlashcardWritePad: React.FC<FlashcardWritePadProps> = ({
     };
   };
 
+  const cancelActiveStroke = (pointerId?: number) => {
+    const matchesPointer =
+      pointerId === undefined ||
+      activePointerIdRef.current === pointerId ||
+      isPointerLockedForDrawing(stylusGuardRef.current, pointerId);
+    if (!matchesPointer) return;
+
+    releaseLockedPointer(stylusGuardRef.current, pointerId);
+    activePointerIdRef.current = null;
+    activeStrokeRef.current = null;
+    composite(null);
+  };
+
+  const handlePointerHover = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    noteStylusHoverEvent(e.nativeEvent, stylusGuardRef.current);
+  };
+
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    const action = resolveCanvasPointerAction(e.nativeEvent, fingerDraw, stylusGuardRef.current);
+    noteStylusHoverEvent(e.nativeEvent, stylusGuardRef.current);
+
+    if (isContactOversized(e.nativeEvent, palmThreshold)) {
+      cancelActiveStroke(e.pointerId);
+      return;
+    }
+
+    if (
+      hasLockedDrawingPointer(stylusGuardRef.current) &&
+      !isPointerLockedForDrawing(stylusGuardRef.current, e.pointerId)
+    ) {
+      return;
+    }
+
+    const action = resolveCanvasPointerAction(
+      e.nativeEvent,
+      fingerDraw,
+      stylusGuardRef.current,
+      Date.now(),
+      palmThreshold
+    );
     if (action !== 'draw') {
       if (action === 'pan' && !palmHinted) {
         setPalmHinted(true);
@@ -184,11 +239,9 @@ export const FlashcardWritePad: React.FC<FlashcardWritePadProps> = ({
       return;
     }
 
-    const isPen = isHardwareStylusEvent(e.nativeEvent);
-    stylusGuardRef.current.activePointerId = e.pointerId;
-    stylusGuardRef.current.activePointerKind = isPen
-      ? 'pen'
-      : (e.pointerType as 'touch' | 'mouse') || 'mouse';
+    if (!lockPointerForDrawing(stylusGuardRef.current, e.nativeEvent)) {
+      return;
+    }
 
     e.preventDefault();
     const canvas = canvasRef.current;
@@ -200,7 +253,7 @@ export const FlashcardWritePad: React.FC<FlashcardWritePadProps> = ({
       }
     }
 
-    const isBarrelEraser = isPen && ((e.buttons & 32) === 32 || e.button === 5);
+    const isBarrelEraser = isStylusEraserEvent(e.nativeEvent);
     const effectiveTool: InkTool = isBarrelEraser ? 'eraser' : tool;
 
     const stroke: Stroke = {
@@ -216,20 +269,29 @@ export const FlashcardWritePad: React.FC<FlashcardWritePadProps> = ({
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (activePointerIdRef.current !== e.pointerId || !activeStrokeRef.current) return;
+    noteStylusHoverEvent(e.nativeEvent, stylusGuardRef.current);
+
+    if (isContactOversized(e.nativeEvent, palmThreshold)) {
+      cancelActiveStroke(e.pointerId);
+      return;
+    }
+
+    if (
+      activePointerIdRef.current !== e.pointerId ||
+      !isPointerLockedForDrawing(stylusGuardRef.current, e.pointerId) ||
+      !activeStrokeRef.current
+    ) {
+      return;
+    }
+    touchDrawActivity(stylusGuardRef.current);
     if (isHardwareStylusEvent(e.nativeEvent)) {
-      stylusGuardRef.current.lastPenAt = Date.now();
+      markHardwareStylusActivity(stylusGuardRef.current);
     }
     e.preventDefault();
 
-    const nativeEvent = e.nativeEvent as PointerEvent;
-    const coalesced =
-      typeof nativeEvent.getCoalescedEvents === 'function'
-        ? nativeEvent.getCoalescedEvents()
-        : [nativeEvent];
-
+    const coalesced = safeCoalescedEvents(e.nativeEvent as PointerEvent, palmThreshold);
     const pts = activeStrokeRef.current.points;
-    for (const ce of coalesced.length ? coalesced : [nativeEvent]) {
+    for (const ce of coalesced) {
       const pt = toCardPoint(ce.clientX, ce.clientY, ce.pressure);
       const last = pts[pts.length - 1];
       if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) >= 1.2) {
@@ -239,18 +301,38 @@ export const FlashcardWritePad: React.FC<FlashcardWritePadProps> = ({
     composite(activeStrokeRef.current);
   };
 
-  const finishStroke = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (activePointerIdRef.current !== e.pointerId) return;
-    if (stylusGuardRef.current.activePointerKind === 'pen') {
-      stylusGuardRef.current.lastPenAt = Date.now();
+  const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (isContactOversized(e.nativeEvent, palmThreshold)) {
+      cancelActiveStroke(e.pointerId);
+      return;
     }
-    stylusGuardRef.current.activePointerId = null;
-    stylusGuardRef.current.activePointerKind = null;
+    if (
+      activePointerIdRef.current !== e.pointerId &&
+      !isPointerLockedForDrawing(stylusGuardRef.current, e.pointerId)
+    ) {
+      return;
+    }
+    if (stylusGuardRef.current.activePointerKind === 'pen' || isHardwareStylusEvent(e.nativeEvent)) {
+      markHardwareStylusActivity(stylusGuardRef.current);
+    }
+    releaseLockedPointer(stylusGuardRef.current, e.pointerId);
     if (!activeStrokeRef.current) return;
     const finished = activeStrokeRef.current;
     activeStrokeRef.current = null;
     activePointerIdRef.current = null;
     onChangeStrokes([...strokesRef.current, finished]);
+  };
+
+  const handlePointerCancel = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    cancelActiveStroke(e.pointerId);
+  };
+
+  const handleLostPointerCapture = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (isContactOversized(e.nativeEvent, palmThreshold)) {
+      cancelActiveStroke(e.pointerId);
+      return;
+    }
+    handlePointerUp(e);
   };
 
   return (
@@ -291,6 +373,7 @@ export const FlashcardWritePad: React.FC<FlashcardWritePadProps> = ({
               {fingerDraw ? 'Finger: On' : 'Stylus Only'}
             </button>
           )}
+          <PalmSensitivitySlider compact />
           <button
             type="button"
             disabled={strokes.length === 0}
@@ -318,10 +401,13 @@ export const FlashcardWritePad: React.FC<FlashcardWritePadProps> = ({
           ref={canvasRef}
           width={CARD_W}
           height={CARD_H}
+          onPointerEnter={handlePointerHover}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
-          onPointerUp={finishStroke}
-          onPointerCancel={finishStroke}
+          onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerCancel}
+          onLostPointerCapture={handleLostPointerCapture}
+          onContextMenu={(e) => e.preventDefault()}
           className="stylus-canvas block w-full cursor-crosshair bg-[#fffefb]"
           style={{
             aspectRatio: `${CARD_W} / ${CARD_H}`,

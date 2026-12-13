@@ -19,6 +19,7 @@ import {
 } from '../utils/biometricLock';
 import { ConfirmModal, PinModal } from '../components/PinModal';
 import { OcrEngineModal } from '../components/OcrEngineModal';
+import { PalmSensitivitySlider } from '../components/PalmSensitivitySlider';
 import { ocrCoordinator, type OcrEngineState } from '../ocr/ocrRouter';
 import { downloadFileOffline } from '../utils/nativeBridge';
 import { exportAllNotesAndFlashcardsZip } from '../utils/offlineZipPdf';
@@ -397,6 +398,15 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           >
             {settings.fingerDraw ? 'On' : 'Off'}
           </button>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-4 py-1">
+          <span className="text-base text-[var(--ink)]">
+            Palm rejection sensitivity (max tip size)
+          </span>
+          <PalmSensitivitySlider
+            onChange={(px) => onSaveSettings({ ...settings, palmSensitivityPx: px })}
+          />
         </div>
 
         <div className="flex items-center justify-between gap-4 py-1">

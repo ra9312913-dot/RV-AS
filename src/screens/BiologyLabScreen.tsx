@@ -1,9 +1,11 @@
 import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   Crosshair,
   Dna,
   Droplets,
   Eye,
+  FlaskConical,
   HeartPulse,
   Microscope,
   Pause,
@@ -17,12 +19,24 @@ import {
 import '../roboticsLab/roboticsLab.css';
 import { getSafeDpr } from '../utils/deviceMemory';
 import { BioAnatomy2DLab } from '../components/BioAnatomy2DLab';
+import {
+  BioDigestiveModule,
+  BioEnzymesBioTestsModule,
+  BioIconsReferenceStrip,
+} from '../components/BioDigestiveEnzymesLab';
 
 const HumanBodyLabScreen = lazy(() =>
   import('./HumanBodyLabScreen').then((m) => ({ default: m.HumanBodyLabScreen }))
 );
 
-export type BioModule = 'microscope' | 'humanbody' | 'photosynthesis' | 'osmosis' | 'genetics';
+export type BioModule =
+  | 'microscope'
+  | 'humanbody'
+  | 'digestive'
+  | 'enzymes'
+  | 'photosynthesis'
+  | 'osmosis'
+  | 'genetics';
 type SlideId = 'elodea' | 'cheek' | 'mitosis' | 'stomata' | 'blood' | 'bacteria';
 type ObjectivePower = 4 | 10 | 40 | 100;
 type WavelengthId = 'white' | 'red' | 'blue' | 'green';
@@ -1083,6 +1097,8 @@ export const BiologyLabScreen: React.FC<{
           {[
             { id: 'microscope' as const, label: 'Microscope', icon: <Microscope className="ico" /> },
             { id: 'humanbody' as const, label: 'Human Anatomy 2D', icon: <HeartPulse className="ico" /> },
+            { id: 'digestive' as const, label: 'Digestive & 3D Organs', icon: <Activity className="ico" /> },
+            { id: 'enzymes' as const, label: 'Enzymes & BioTests', icon: <FlaskConical className="ico" /> },
             { id: 'photosynthesis' as const, label: 'Photosynthesis', icon: <Sun className="ico" /> },
             { id: 'osmosis' as const, label: 'Osmosis Lab', icon: <Droplets className="ico" /> },
             { id: 'genetics' as const, label: 'Genetics & DNA', icon: <Dna className="ico" /> },
@@ -1139,6 +1155,12 @@ export const BiologyLabScreen: React.FC<{
           </Suspense>
         </div>
       )}
+
+      {/* MODULE 0B: DIGESTIVE TRACT & 3D ORGANS STUDIO */}
+      {module === 'digestive' && <BioDigestiveModule onToast={onToast} />}
+
+      {/* MODULE 0C: ENZYME KINETICS & MACROMOLECULE WET-BENCH TESTS */}
+      {module === 'enzymes' && <BioEnzymesBioTestsModule onToast={onToast} />}
 
       {/* MODULE 1: COMPOUND MICROSCOPE — Exact Robotics Lab 3-Column Workbench Frame */}
       {module === 'microscope' && (
@@ -1557,6 +1579,8 @@ export const BiologyLabScreen: React.FC<{
                 </div>
               </div>
             </div>
+
+            <BioIconsReferenceStrip onToast={onToast} />
           </div>
         </section>
       )}

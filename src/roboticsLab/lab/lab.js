@@ -438,7 +438,9 @@ class Lab {
     for (const type of list) {
       if (THUMBS.has(type)) this._paintThumb(type);
     }
-    const stepMs = this.lowMem ? 200 : 100;
+    // Avoid 22 offscreen WebGL re-renders on 2-3 GB RAM tablets; vector swatches stay crisp
+    if (this.lowMem) return;
+    const stepMs = 100;
     for (const type of list) {
       if (this._disposed) return;
       if (!THUMBS.has(type)) {

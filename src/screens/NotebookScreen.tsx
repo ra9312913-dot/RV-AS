@@ -43,6 +43,7 @@ import { MathsAssistantPanel } from '../components/MathsAssistantPanel';
 import { MATH_SYMBOL_GROUPS, type GeometryTool } from '../utils/geometryTools';
 import { UsbImportModal } from '../components/UsbImportModal';
 import { BluetoothImportModal } from '../components/BluetoothImportModal';
+import { PalmSensitivitySlider } from '../components/PalmSensitivitySlider';
 
 type UnifiedTool = PdfOverlayTool | 'type';
 
@@ -661,6 +662,8 @@ export const NotebookScreen: React.FC<NotebookScreenProps> = ({
             <Hand className="h-4 w-4" />
             {settings.fingerDraw ? 'Finger: On' : 'Stylus Only'}
           </button>
+
+          <PalmSensitivitySlider />
 
           <div className="flex items-center gap-1 rounded-xl border border-[var(--line)] bg-[var(--bg)] px-1">
             <button

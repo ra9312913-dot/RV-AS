@@ -205,6 +205,7 @@ export async function loadSettings(): Promise<AppSettings> {
     fingerprintEnabled: true,
     keepAwake: false,
     fingerDraw: false,
+    palmSensitivityPx: 20,
     defaultPaper: 'ruled',
   };
   if (!val.subjects || val.subjects.length === 0) {
@@ -213,6 +214,12 @@ export async function loadSettings(): Promise<AppSettings> {
   if (!val.defaultPaper) val.defaultPaper = 'ruled';
   if (val.appLockEnabled === undefined) val.appLockEnabled = true;
   if (val.fingerprintEnabled === undefined) val.fingerprintEnabled = true;
+  if (
+    typeof val.palmSensitivityPx !== 'number' ||
+    !Number.isFinite(val.palmSensitivityPx)
+  ) {
+    val.palmSensitivityPx = 20;
+  }
   return val;
 }
 

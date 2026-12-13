@@ -31,6 +31,22 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import {
+  createStylusGuardState,
+  hasLockedDrawingPointer,
+  initGlobalStylusMonitor,
+  isContactOversized,
+  isHardwareStylusEvent,
+  isPenHoldPalmWindowActive,
+  isPointerLockedForDrawing,
+  lockPointerForDrawing,
+  markHardwareStylusActivity,
+  noteStylusHoverEvent,
+  releaseLockedPointer,
+  resolveCanvasPointerAction,
+  touchDrawActivity,
+  usePalmSensitivity,
+} from '../utils/stylusInput';
+import {
   ANDAMAN_NICOBAR_ISLANDS,
   HISTORICAL_ERAS,
   INDIA_BOUNDS,
@@ -256,6 +272,7 @@ export const OldMapsIndiaScreen: React.FC<OldMapsIndiaScreenProps> = ({
   onToggleFingerDraw,
   onToast,
 }) => {
+  const [palmThreshold] = usePalmSensitivity();
   const [selectedMapId, setSelectedMapId] = useState<string>('maurya-empire');
   const [stackedLayers, setStackedLayers] = useState<StackedLayer[]>([
     { mapId: 'maurya-empire', visible: true, opacity: 0.88 },
@@ -318,6 +335,11 @@ export const OldMapsIndiaScreen: React.FC<OldMapsIndiaScreenProps> = ({
   const wipeDragRef = useRef<{ pointerId: number } | null>(null);
   const activeStrokeRef = useRef<{ pointerId: number; stroke: GeoStroke } | null>(null);
   const pinchRef = useRef<{ dist: number; zoom: number } | null>(null);
+  const stylusGuardRef = useRef(createStylusGuardState());
+
+  useEffect(() => {
+    initGlobalStylusMonitor();
+  }, []);
 
   // Load Textbooks & Scan Social Textbooks for Exam Pins
   const runTextbookScan = useCallback(
@@ -1262,7 +1284,12 @@ export const OldMapsIndiaScreen: React.FC<OldMapsIndiaScreenProps> = ({
   }, [renderMap]);
 
   // Pointer & Stylus / Wipe Curtain event handling
+  const handlePointerHover = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    noteStylusHoverEvent(e.nativeEvent, stylusGuardRef.current);
+  };
+
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    noteStylusHoverEvent(e.nativeEvent, stylusGuardRef.current);
     const canvas = canvasRef.current;
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
@@ -1280,7 +1307,31 @@ export const OldMapsIndiaScreen: React.FC<OldMapsIndiaScreenProps> = ({
     }
 
     if (mapMode === 'annotate') {
-      if (e.pointerType === 'touch' && !fingerDraw) {
+      if (isContactOversized(e.nativeEvent, palmThreshold)) {
+        if (activeStrokeRef.current && activeStrokeRef.current.pointerId === e.pointerId) {
+          releaseLockedPointer(stylusGuardRef.current, e.pointerId);
+          activeStrokeRef.current = null;
+          renderMap();
+        }
+        return;
+      }
+
+      if (
+        hasLockedDrawingPointer(stylusGuardRef.current) &&
+        !isPointerLockedForDrawing(stylusGuardRef.current, e.pointerId)
+      ) {
+        return;
+      }
+
+      const action = resolveCanvasPointerAction(
+        e.nativeEvent,
+        fingerDraw,
+        stylusGuardRef.current,
+        Date.now(),
+        palmThreshold
+      );
+      if (action === 'ignore') return;
+      if (action === 'pan') {
         panRef.current = {
           pointerId: e.pointerId,
           startX: e.clientX,
@@ -1291,16 +1342,26 @@ export const OldMapsIndiaScreen: React.FC<OldMapsIndiaScreenProps> = ({
         canvas.setPointerCapture(e.pointerId);
         return;
       }
+
+      if (!lockPointerForDrawing(stylusGuardRef.current, e.nativeEvent)) {
+        return;
+      }
+
+      const isPen = isHardwareStylusEvent(e.nativeEvent);
       const gp = pixelToGeo(px, py, rect.width, rect.height);
       const stroke: GeoStroke = {
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         color: penColor,
-        width: e.pointerType === 'pen' ? 3 : 3.5,
+        width: isPen ? 3 : 3.5,
         points: [gp],
       };
       activeStrokeRef.current = { pointerId: e.pointerId, stroke };
       canvas.setPointerCapture(e.pointerId);
       renderMap();
+      return;
+    }
+
+    if (isPenHoldPalmWindowActive(stylusGuardRef.current) && !isHardwareStylusEvent(e.nativeEvent)) {
       return;
     }
 
@@ -1315,6 +1376,7 @@ export const OldMapsIndiaScreen: React.FC<OldMapsIndiaScreenProps> = ({
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    noteStylusHoverEvent(e.nativeEvent, stylusGuardRef.current);
     const canvas = canvasRef.current;
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
@@ -1325,7 +1387,27 @@ export const OldMapsIndiaScreen: React.FC<OldMapsIndiaScreenProps> = ({
       return;
     }
 
-    if (activeStrokeRef.current && activeStrokeRef.current.pointerId === e.pointerId) {
+    if (isContactOversized(e.nativeEvent, palmThreshold)) {
+      if (activeStrokeRef.current && activeStrokeRef.current.pointerId === e.pointerId) {
+        releaseLockedPointer(stylusGuardRef.current, e.pointerId);
+        activeStrokeRef.current = null;
+        renderMap();
+      }
+      if (panRef.current && panRef.current.pointerId === e.pointerId) {
+        panRef.current = null;
+      }
+      return;
+    }
+
+    if (
+      activeStrokeRef.current &&
+      activeStrokeRef.current.pointerId === e.pointerId &&
+      isPointerLockedForDrawing(stylusGuardRef.current, e.pointerId)
+    ) {
+      touchDrawActivity(stylusGuardRef.current);
+      if (isHardwareStylusEvent(e.nativeEvent)) {
+        markHardwareStylusActivity(stylusGuardRef.current);
+      }
       const px = e.clientX - rect.left;
       const py = e.clientY - rect.top;
       const gp = pixelToGeo(px, py, rect.width, rect.height);
@@ -1362,14 +1444,41 @@ export const OldMapsIndiaScreen: React.FC<OldMapsIndiaScreenProps> = ({
     }
   };
 
+  const cancelMapStroke = (pointerId?: number) => {
+    if (pointerId !== undefined && panRef.current && panRef.current.pointerId === pointerId) {
+      panRef.current = null;
+    }
+    if (pointerId !== undefined && wipeDragRef.current && wipeDragRef.current.pointerId === pointerId) {
+      wipeDragRef.current = null;
+    }
+    const matchesPointer =
+      pointerId === undefined ||
+      (activeStrokeRef.current && activeStrokeRef.current.pointerId === pointerId) ||
+      isPointerLockedForDrawing(stylusGuardRef.current, pointerId);
+    if (!matchesPointer) return;
+
+    releaseLockedPointer(stylusGuardRef.current, pointerId);
+    activeStrokeRef.current = null;
+    renderMap();
+  };
+
   const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
+    if (isContactOversized(e.nativeEvent, palmThreshold)) {
+      cancelMapStroke(e.pointerId);
+      return;
+    }
+
     if (wipeDragRef.current && wipeDragRef.current.pointerId === e.pointerId) {
       wipeDragRef.current = null;
       return;
     }
 
     if (activeStrokeRef.current && activeStrokeRef.current.pointerId === e.pointerId) {
+      if (stylusGuardRef.current.activePointerKind === 'pen' || isHardwareStylusEvent(e.nativeEvent)) {
+        markHardwareStylusActivity(stylusGuardRef.current);
+      }
+      releaseLockedPointer(stylusGuardRef.current, e.pointerId);
       const finished = activeStrokeRef.current.stroke;
       activeStrokeRef.current = null;
       if (finished.points.length >= 2) {
@@ -1433,9 +1542,37 @@ export const OldMapsIndiaScreen: React.FC<OldMapsIndiaScreenProps> = ({
     }
   };
 
+  const handlePointerCancel = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    cancelMapStroke(e.pointerId);
+  };
+
+  const handleLostPointerCapture = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (isContactOversized(e.nativeEvent, palmThreshold)) {
+      cancelMapStroke(e.pointerId);
+      return;
+    }
+    handlePointerUp(e);
+  };
+
   const handleTouchStart = (e: React.TouchEvent<HTMLCanvasElement>) => {
+    if (
+      hasLockedDrawingPointer(stylusGuardRef.current) ||
+      activeStrokeRef.current ||
+      isPenHoldPalmWindowActive(stylusGuardRef.current)
+    ) {
+      return;
+    }
+    for (let i = 0; i < e.touches.length; i++) {
+      const t = e.touches[i] as React.Touch & { radiusX?: number; radiusY?: number };
+      if ((t.radiusX || 0) * 2 > palmThreshold || (t.radiusY || 0) * 2 > palmThreshold) {
+        return;
+      }
+    }
+    if (e.touches.length < 2) {
+      pinchRef.current = null;
+      return;
+    }
     if (e.touches.length === 2) {
-      activeStrokeRef.current = null;
       panRef.current = null;
       wipeDragRef.current = null;
       const dist = Math.hypot(
@@ -1508,15 +1645,19 @@ export const OldMapsIndiaScreen: React.FC<OldMapsIndiaScreenProps> = ({
       {/* Full-Bleed Interactive Map Stage (exact OldMapsOnline map-first architecture) */}
       <canvas
         ref={canvasRef}
+        onPointerEnter={handlePointerHover}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
-        onPointerCancel={handlePointerUp}
+        onPointerCancel={handlePointerCancel}
+        onLostPointerCapture={handleLostPointerCapture}
+        onContextMenu={(e) => e.preventDefault()}
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
+        onTouchCancel={handleTouchEnd}
         onWheel={handleWheel}
-        className="block h-full w-full"
+        className="stylus-canvas block h-full w-full"
         style={{
           touchAction: 'none',
           cursor: mapMode === 'annotate' ? 'crosshair' : 'grab',

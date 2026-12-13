@@ -5,6 +5,7 @@ import { hydrateThumbCache, setCachedThumb, SHARED_THUMBS } from './core/thumbCa
 import { isLowRamDevice } from '../utils/deviceMemory';
 import { initLab } from './lab/lab.js';
 import { initLearnArduino } from './arduinoCourse.js';
+import { initBotArena } from './botArena.ts';
 
 const BOARDS = (Array.isArray(RAW_BOARDS) ? RAW_BOARDS : []).filter((d) => d && d.id);
 const SITE = 'Robotics Lab';
@@ -47,6 +48,7 @@ const TEMPLATE_HTML = `
     <button type="button" class="nav__link" data-page="datasheet" aria-pressed="false">Datasheet</button>
     <button type="button" class="nav__link" data-page="compare" aria-pressed="false">Compare</button>
     <button type="button" class="nav__link" data-page="learn" aria-pressed="false">Learn Arduino</button>
+    <button type="button" class="nav__link" data-page="arena" aria-pressed="false">Bot Arena</button>
   </nav>
 </header>
 
@@ -181,6 +183,17 @@ const TEMPLATE_HTML = `
 <section class="learn rl-page" id="learn" aria-label="Learn Arduino interactive book and coding studio" hidden>
   <div class="wrap wrap--page">
     <div id="learn-root"></div>
+  </div>
+</section>
+
+<section class="arena rl-page" id="arena" aria-labelledby="arena-sec-title" hidden>
+  <div class="wrap wrap--page">
+    <header class="sec-head">
+      <p class="kicker"><span class="kicker__n">04</span>Bot Arena · Autonomous Physics &amp; Kinematics</p>
+      <h2 id="arena-sec-title">Drive rovers, tune sensors &amp; solve arm kinematics</h2>
+      <p class="lead">Simulate differential-drive rovers with ultrasonic sonar and 3-channel IR tracking, or control a 2-DOF servo gripper arm on the cutting mat.</p>
+    </header>
+    <div id="arena-root"></div>
   </div>
 </section>
 `;
@@ -318,6 +331,7 @@ export function mountRoboticsLab(rootEl, opts = {}) {
     lab: $('#lab'), labRoot: $('#lab-root'), labNote: $('#lab-note'),
     compareSec: $('#compare'),
     learnSec: $('#learn'), learnRoot: $('#learn-root'),
+    arenaSec: $('#arena'), arenaRoot: $('#arena-root'),
   };
 
   const state = {
@@ -341,6 +355,7 @@ export function mountRoboticsLab(rootEl, opts = {}) {
   const bestTime = readStore('boards.asm.best');
   let labHandle = null;
   let learnHandle = null;
+  let arenaHandle = null;
   let thumbsStarted = false;
   let tipKey = '';
   let toastTimer = 0;
@@ -758,9 +773,18 @@ export function mountRoboticsLab(rootEl, opts = {}) {
     }
   }
 
+  function ensureArenaMounted(initialBoardId) {
+    if (arenaHandle || !el.arenaRoot || destroyed) return;
+    try {
+      arenaHandle = initBotArena(el.arenaRoot, { initialBoardId });
+    } catch (err) {
+      console.warn(`[${SITE}] bot arena failed to mount`, err);
+    }
+  }
+
   function setPage(page) {
     if (destroyed) return;
-    if (!['boards', 'workbench', 'datasheet', 'compare', 'learn'].includes(page)) page = 'boards';
+    if (!['boards', 'workbench', 'datasheet', 'compare', 'learn', 'arena'].includes(page)) page = 'boards';
     state.page = page;
 
     if (page !== 'boards') {
@@ -773,6 +797,7 @@ export function mountRoboticsLab(rootEl, opts = {}) {
     el.lesson.hidden = page !== 'datasheet';
     el.compareSec.hidden = page !== 'compare';
     el.learnSec.hidden = page !== 'learn';
+    el.arenaSec.hidden = page !== 'arena';
 
     for (const btn of $$('.nav__link', el.top)) {
       const on = btn.dataset.page === page;
@@ -817,6 +842,16 @@ export function mountRoboticsLab(rootEl, opts = {}) {
       learnHandle.setPaused(page !== 'learn');
     }
 
+    if (page === 'arena') {
+      ensureArenaMounted(state.def && state.def.id);
+      if (arenaHandle && state.def && typeof arenaHandle.setBoard === 'function') {
+        arenaHandle.setBoard(state.def.id);
+      }
+    }
+    if (arenaHandle && typeof arenaHandle.setPaused === 'function') {
+      arenaHandle.setPaused(page !== 'arena');
+    }
+
     rootEl.scrollTop = 0;
     const scroller = rootEl.closest('.rl-scroll-host') || rootEl.parentElement;
     if (scroller && typeof scroller.scrollTop === 'number') scroller.scrollTop = 0;
@@ -828,6 +863,7 @@ export function mountRoboticsLab(rootEl, opts = {}) {
     else if (sel === el.lesson || sel === '#lesson') setPage('datasheet');
     else if (sel === el.compareSec || sel === '#compare') setPage('compare');
     else if (sel === el.learnSec || sel === '#learn') setPage('learn');
+    else if (sel === el.arenaSec || sel === '#arena') setPage('arena');
   }
 
   function selectPart(id, { focusCard = false, scroll = false } = {}) {
@@ -1166,7 +1202,7 @@ export function mountRoboticsLab(rootEl, opts = {}) {
   function onClick(e) {
     const t = e.target instanceof Element ? e.target : null;
     if (!t || !rootEl.contains(t)) return;
-    if (t.closest('#lab-root') || t.closest('#learn-root')) return;
+    if (t.closest('#lab-root') || t.closest('#learn-root') || t.closest('#arena-root')) return;
 
     const pageBtn = t.closest('[data-page]');
     if (pageBtn) {
@@ -1235,7 +1271,7 @@ export function mountRoboticsLab(rootEl, opts = {}) {
     if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
     const t = e.target instanceof Element ? e.target : null;
     if (t && !rootEl.contains(t) && t !== document.body) return;
-    if (t && t.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"], pre, .table-wrap, #lab-root')) return;
+    if (t && t.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"], pre, .table-wrap, #lab-root, #arena-root')) return;
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
       if (BOARDS.length < 2 || state.assembling) return;
       const inRail = t && t.closest('#rail');
@@ -1383,6 +1419,8 @@ export function mountRoboticsLab(rootEl, opts = {}) {
       asm = null;
       if (learnHandle && typeof learnHandle.dispose === 'function') { try { learnHandle.dispose(); } catch {} }
       learnHandle = null;
+      if (arenaHandle && typeof arenaHandle.dispose === 'function') { try { arenaHandle.dispose(); } catch {} }
+      arenaHandle = null;
       if (labHandle && typeof labHandle.dispose === 'function') { try { labHandle.dispose(); } catch {} }
       labHandle = null;
       for (const fn of cleanups) { try { fn(); } catch {} }

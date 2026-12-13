@@ -25,9 +25,23 @@ import {
 import { getSafeDpr } from '../utils/deviceMemory';
 import {
   createStylusGuardState,
+  hasLockedDrawingPointer,
+  initGlobalStylusMonitor,
+  isContactOversized,
   isHardwareStylusEvent,
+  isPenHoldPalmWindowActive,
+  isPointerLockedForDrawing,
+  isStylusEraserEvent,
+  lockPointerForDrawing,
+  markHardwareStylusActivity,
+  noteStylusHoverEvent,
+  releaseLockedPointer,
   resolveCanvasPointerAction,
+  safeCoalescedEvents,
+  touchDrawActivity,
+  usePalmSensitivity,
 } from '../utils/stylusInput';
+import { PalmSensitivitySlider } from './PalmSensitivitySlider';
 
 export type PdfOverlayTool = 'read' | InkTool | 'sticky';
 export type PdfFitMode = 'fit-width' | 'fit-page' | 'custom';
@@ -186,6 +200,7 @@ export const AnnotatablePdfCanvas: React.FC<AnnotatablePdfCanvasProps> = ({
   const [straightMode, setStraightMode] = useState<boolean>(false);
   const [redoStack, setRedoStack] = useState<Stroke[]>([]);
   const [palmHintCount, setPalmHintCount] = useState(0);
+  const [palmThreshold] = usePalmSensitivity();
   const [containerSize, setContainerSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const [baseDims, setBaseDims] = useState<{ w: number; h: number } | null>(null);
   const [dims, setDims] = useState<{ w: number; h: number; dpr: number }>({
@@ -205,10 +220,15 @@ export const AnnotatablePdfCanvas: React.FC<AnnotatablePdfCanvasProps> = ({
     lastX: number;
     lastY: number;
     moved: boolean;
+    scrolled: boolean;
   } | null>(null);
   const pinchRef = useRef<{ dist: number; scale: number } | null>(null);
   const strokesRef = useRef<Stroke[]>(strokes);
   strokesRef.current = strokes;
+
+  useEffect(() => {
+    initGlobalStylusMonitor();
+  }, []);
 
   useEffect(() => {
     setRedoStack([]);
@@ -391,11 +411,60 @@ export const AnnotatablePdfCanvas: React.FC<AnnotatablePdfCanvasProps> = ({
     return { x, y, p };
   };
 
+  const cancelActiveStroke = useCallback(
+    (pointerId?: number) => {
+      if (
+        pointerId !== undefined &&
+        fingerPanRef.current &&
+        fingerPanRef.current.pointerId === pointerId
+      ) {
+        fingerPanRef.current = null;
+      }
+      const matchesPointer =
+        pointerId === undefined ||
+        activePointerIdRef.current === pointerId ||
+        isPointerLockedForDrawing(stylusGuardRef.current, pointerId);
+      if (!matchesPointer) return;
+
+      releaseLockedPointer(stylusGuardRef.current, pointerId);
+      activePointerIdRef.current = null;
+      activeStrokeRef.current = null;
+      renderInkOverlay(null);
+    },
+    [renderInkOverlay]
+  );
+
+  const handlePointerHover = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    noteStylusHoverEvent(e.nativeEvent, stylusGuardRef.current);
+  };
+
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (pinchRef.current && !isHardwareStylusEvent(e.nativeEvent)) return;
+    noteStylusHoverEvent(e.nativeEvent, stylusGuardRef.current);
+
+    if (isContactOversized(e.nativeEvent, palmThreshold)) {
+      cancelActiveStroke(e.pointerId);
+      return;
+    }
+
+    if (
+      hasLockedDrawingPointer(stylusGuardRef.current) &&
+      !isPointerLockedForDrawing(stylusGuardRef.current, e.pointerId)
+    ) {
+      return;
+    }
+
+    const isPenSignal = isHardwareStylusEvent(e.nativeEvent);
+    if (pinchRef.current && !isPenSignal) return;
+    if (isPenSignal) pinchRef.current = null;
     if (tool === 'read' || tool === 'sticky') return;
 
-    const action = resolveCanvasPointerAction(e.nativeEvent, fingerDraw, stylusGuardRef.current);
+    const action = resolveCanvasPointerAction(
+      e.nativeEvent,
+      fingerDraw,
+      stylusGuardRef.current,
+      Date.now(),
+      palmThreshold
+    );
     if (action === 'ignore') return;
 
     if (action === 'pan') {
@@ -404,16 +473,15 @@ export const AnnotatablePdfCanvas: React.FC<AnnotatablePdfCanvasProps> = ({
         lastX: e.clientX,
         lastY: e.clientY,
         moved: false,
+        scrolled: false,
       };
       return;
     }
 
+    if (!lockPointerForDrawing(stylusGuardRef.current, e.nativeEvent)) {
+      return;
+    }
     fingerPanRef.current = null;
-    const isPen = isHardwareStylusEvent(e.nativeEvent);
-    stylusGuardRef.current.activePointerId = e.pointerId;
-    stylusGuardRef.current.activePointerKind = isPen
-      ? 'pen'
-      : (e.pointerType as 'touch' | 'mouse') || 'mouse';
 
     e.preventDefault();
     const canvas = inkCanvasRef.current;
@@ -425,7 +493,7 @@ export const AnnotatablePdfCanvas: React.FC<AnnotatablePdfCanvasProps> = ({
       }
     }
 
-    const isBarrelEraser = isPen && ((e.buttons & 32) === 32 || e.button === 5);
+    const isBarrelEraser = isStylusEraserEvent(e.nativeEvent);
     const effectiveTool: InkTool = isBarrelEraser ? 'eraser' : (tool as InkTool);
     onInteract?.();
 
@@ -456,9 +524,16 @@ export const AnnotatablePdfCanvas: React.FC<AnnotatablePdfCanvasProps> = ({
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    noteStylusHoverEvent(e.nativeEvent, stylusGuardRef.current);
+
+    if (isContactOversized(e.nativeEvent, palmThreshold)) {
+      cancelActiveStroke(e.pointerId);
+      return;
+    }
+
     const pan = fingerPanRef.current;
     if (pan && pan.pointerId === e.pointerId) {
-      if (stylusGuardRef.current.activePointerKind === 'pen') {
+      if (isPenHoldPalmWindowActive(stylusGuardRef.current)) {
         fingerPanRef.current = null;
         return;
       }
@@ -468,15 +543,30 @@ export const AnnotatablePdfCanvas: React.FC<AnnotatablePdfCanvasProps> = ({
       pan.lastY = e.clientY;
       if (Math.abs(dx) + Math.abs(dy) >= 2) pan.moved = true;
       if (viewerRef.current) {
+        const bx = viewerRef.current.scrollLeft;
+        const by = viewerRef.current.scrollTop;
         viewerRef.current.scrollLeft -= dx;
         viewerRef.current.scrollTop -= dy;
+        if (
+          Math.abs(viewerRef.current.scrollLeft - bx) >= 1 ||
+          Math.abs(viewerRef.current.scrollTop - by) >= 1
+        ) {
+          pan.scrolled = true;
+        }
       }
       return;
     }
 
-    if (activePointerIdRef.current !== e.pointerId || !activeStrokeRef.current) return;
+    if (
+      activePointerIdRef.current !== e.pointerId ||
+      !isPointerLockedForDrawing(stylusGuardRef.current, e.pointerId) ||
+      !activeStrokeRef.current
+    ) {
+      return;
+    }
+    touchDrawActivity(stylusGuardRef.current);
     if (isHardwareStylusEvent(e.nativeEvent)) {
-      stylusGuardRef.current.lastPenAt = Date.now();
+      markHardwareStylusActivity(stylusGuardRef.current);
     }
     e.preventDefault();
 
@@ -497,14 +587,9 @@ export const AnnotatablePdfCanvas: React.FC<AnnotatablePdfCanvasProps> = ({
       return;
     }
 
-    const nativeEvent = e.nativeEvent as PointerEvent;
-    const coalesced =
-      typeof nativeEvent.getCoalescedEvents === 'function'
-        ? nativeEvent.getCoalescedEvents()
-        : [nativeEvent];
-
+    const coalesced = safeCoalescedEvents(e.nativeEvent as PointerEvent, palmThreshold);
     const pts = stroke.points;
-    for (const ce of coalesced.length ? coalesced : [nativeEvent]) {
+    for (const ce of coalesced) {
       const pt = toNormalizedPoint(ce.clientX, ce.clientY, ce.pressure);
       const last = pts[pts.length - 1];
       if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) >= 1.5) {
@@ -514,23 +599,33 @@ export const AnnotatablePdfCanvas: React.FC<AnnotatablePdfCanvasProps> = ({
     renderInkOverlay(stroke);
   };
 
-  const finishStroke = (e: React.PointerEvent<HTMLCanvasElement>) => {
+  const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (isContactOversized(e.nativeEvent, palmThreshold)) {
+      cancelActiveStroke(e.pointerId);
+      return;
+    }
+
     if (fingerPanRef.current && fingerPanRef.current.pointerId === e.pointerId) {
       const wasMoved = fingerPanRef.current.moved;
+      const didScroll = fingerPanRef.current.scrolled;
       fingerPanRef.current = null;
-      if (!wasMoved && !stylusGuardRef.current.seenHardwarePen && palmHintCount < 2) {
+      if ((!wasMoved || !didScroll) && !stylusGuardRef.current.seenHardwarePen && palmHintCount < 3) {
         setPalmHintCount((c) => c + 1);
         onToast('Stylus-only mode: tap "Finger: On" in the toolbar to highlight with your finger.');
       }
       return;
     }
 
-    if (activePointerIdRef.current !== e.pointerId) return;
-    if (stylusGuardRef.current.activePointerKind === 'pen') {
-      stylusGuardRef.current.lastPenAt = Date.now();
+    if (
+      activePointerIdRef.current !== e.pointerId &&
+      !isPointerLockedForDrawing(stylusGuardRef.current, e.pointerId)
+    ) {
+      return;
     }
-    stylusGuardRef.current.activePointerId = null;
-    stylusGuardRef.current.activePointerKind = null;
+    if (stylusGuardRef.current.activePointerKind === 'pen' || isHardwareStylusEvent(e.nativeEvent)) {
+      markHardwareStylusActivity(stylusGuardRef.current);
+    }
+    releaseLockedPointer(stylusGuardRef.current, e.pointerId);
 
     if (!activeStrokeRef.current) return;
     const finished = activeStrokeRef.current;
@@ -540,20 +635,41 @@ export const AnnotatablePdfCanvas: React.FC<AnnotatablePdfCanvasProps> = ({
     onChangeStrokes([...strokesRef.current, finished]);
   };
 
+  const handlePointerCancel = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    cancelActiveStroke(e.pointerId);
+  };
+
+  const handleLostPointerCapture = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (isContactOversized(e.nativeEvent, palmThreshold)) {
+      cancelActiveStroke(e.pointerId);
+      return;
+    }
+    handlePointerUp(e);
+  };
+
   const getTouchDist = (t1: React.Touch, t2: React.Touch) =>
     Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
 
   const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
     if (
-      stylusGuardRef.current.activePointerKind === 'pen' ||
-      Date.now() - stylusGuardRef.current.lastPenAt < 800
+      hasLockedDrawingPointer(stylusGuardRef.current) ||
+      activeStrokeRef.current ||
+      isPenHoldPalmWindowActive(stylusGuardRef.current)
     ) {
+      return;
+    }
+    for (let i = 0; i < e.touches.length; i++) {
+      const t = e.touches[i] as React.Touch & { radiusX?: number; radiusY?: number };
+      if ((t.radiusX || 0) * 2 > palmThreshold || (t.radiusY || 0) * 2 > palmThreshold) {
+        return;
+      }
+    }
+    if (e.touches.length < 2) {
+      pinchRef.current = null;
       return;
     }
     if (e.touches.length === 2 && onChangeScale) {
       fingerPanRef.current = null;
-      activeStrokeRef.current = null;
-      activePointerIdRef.current = null;
       pinchRef.current = {
         dist: getTouchDist(e.touches[0], e.touches[1]),
         scale: resolvedScale,
@@ -808,6 +924,7 @@ export const AnnotatablePdfCanvas: React.FC<AnnotatablePdfCanvasProps> = ({
                 {fingerDraw ? 'Finger: On' : 'Stylus Only'}
               </button>
             )}
+            <PalmSensitivitySlider compact />
             <button
               type="button"
               disabled={strokes.length === 0}
@@ -851,6 +968,7 @@ export const AnnotatablePdfCanvas: React.FC<AnnotatablePdfCanvasProps> = ({
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
+        onTouchCancel={handleTouchEnd}
         className={`flex overflow-auto rounded-xl border border-[var(--line)] bg-[var(--bg2)] p-2 ${
           viewportClassName || 'h-[calc(100vh-14.5rem)] min-h-[420px] max-h-[82vh]'
         }`}
@@ -868,15 +986,18 @@ export const AnnotatablePdfCanvas: React.FC<AnnotatablePdfCanvasProps> = ({
             ref={inkCanvasRef}
             width={Math.max(1, Math.round(dims.w * dims.dpr))}
             height={Math.max(1, Math.round(dims.h * dims.dpr))}
+            onPointerEnter={handlePointerHover}
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
-            onPointerUp={finishStroke}
-            onPointerCancel={finishStroke}
+            onPointerUp={handlePointerUp}
+            onPointerCancel={handlePointerCancel}
+            onLostPointerCapture={handleLostPointerCapture}
+            onContextMenu={(e) => e.preventDefault()}
             style={{
               touchAction: tool === 'read' || tool === 'sticky' ? 'pan-x pan-y' : 'none',
               pointerEvents: tool === 'read' || tool === 'sticky' ? 'none' : 'auto',
             }}
-            className="absolute inset-0 h-full w-full cursor-crosshair rounded"
+            className="stylus-canvas absolute inset-0 h-full w-full cursor-crosshair rounded"
           />
           {onChangeStickyNotes && (
             <TextbookStickyOverlay

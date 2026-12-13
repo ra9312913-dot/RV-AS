@@ -12,6 +12,7 @@ import {
   seedStarterContentIfNeeded,
   seedStarterPracticalsIfNeeded,
 } from './db/studyDb';
+import { setPalmSensitivityPx } from './utils/stylusInput';
 import { HomeScreen } from './screens/HomeScreen';
 import { NotebookScreen } from './screens/NotebookScreen';
 import { SplashScreen } from './components/SplashScreen';
@@ -57,6 +58,21 @@ const RoboticsLabScreen = lazy(() =>
 const OldMapsIndiaScreen = lazy(() =>
   import('./screens/OldMapsIndiaScreen').then((m) => ({ default: m.OldMapsIndiaScreen }))
 );
+const AppliedMathLabScreen = lazy(() =>
+  import('./screens/AppliedMathLabScreen').then((m) => ({ default: m.AppliedMathLabScreen }))
+);
+const AccountancyLabScreen = lazy(() =>
+  import('./screens/AccountancyLabScreen').then((m) => ({ default: m.AccountancyLabScreen }))
+);
+const EconomicsLabScreen = lazy(() =>
+  import('./screens/EconomicsLabScreen').then((m) => ({ default: m.EconomicsLabScreen }))
+);
+const HumanitiesLabScreen = lazy(() =>
+  import('./screens/HumanitiesLabScreen').then((m) => ({ default: m.HumanitiesLabScreen }))
+);
+const PsychologyLabScreen = lazy(() =>
+  import('./screens/PsychologyLabScreen').then((m) => ({ default: m.PsychologyLabScreen }))
+);
 const GraphingScreen = lazy(() =>
   import('./screens/GraphingScreen').then((m) => ({ default: m.GraphingScreen }))
 );
@@ -94,6 +110,7 @@ export default function App() {
     fingerprintEnabled: true,
     keepAwake: false,
     fingerDraw: false,
+    palmSensitivityPx: 20,
     defaultPaper: 'ruled',
   });
   const [counts, setCounts] = useState({ pages: 0, books: 0, cards: 0 });
@@ -142,6 +159,9 @@ export default function App() {
         }
         if (!mounted) return;
         setSettings(loaded);
+        if (typeof loaded.palmSensitivityPx === 'number') {
+          setPalmSensitivityPx(loaded.palmSensitivityPx);
+        }
         if (loaded.appLockEnabled === false) {
           setAppUnlocked(true);
         }
@@ -245,6 +265,9 @@ export default function App() {
 
   const handleSaveSettings = async (next: AppSettings) => {
     setSettings(next);
+    if (typeof next.palmSensitivityPx === 'number') {
+      setPalmSensitivityPx(next.palmSensitivityPx);
+    }
     await saveSettings(next);
   };
 
@@ -325,7 +348,12 @@ export default function App() {
           current.name === 'robotics' ||
           current.name === 'biolab' ||
           current.name === 'humanbody' ||
-          current.name === 'oldmaps'
+          current.name === 'oldmaps' ||
+          current.name === 'appliedmath' ||
+          current.name === 'accountancy' ||
+          current.name === 'economics' ||
+          current.name === 'humanities' ||
+          current.name === 'psychology'
             ? 'flex-1 overflow-y-auto p-0'
             : 'flex-1 overflow-y-auto px-4 py-6 sm:px-6 sm:py-8 pb-[calc(48px+env(safe-area-inset-bottom,0px))]'
         }
@@ -464,6 +492,12 @@ export default function App() {
               onToast={showToast}
             />
           )}
+
+          {current.name === 'appliedmath' && <AppliedMathLabScreen onToast={showToast} />}
+          {current.name === 'accountancy' && <AccountancyLabScreen onToast={showToast} />}
+          {current.name === 'economics' && <EconomicsLabScreen onToast={showToast} />}
+          {current.name === 'humanities' && <HumanitiesLabScreen onToast={showToast} />}
+          {current.name === 'psychology' && <PsychologyLabScreen onToast={showToast} />}
 
           {current.name === 'graph' && (
             <GraphingScreen

@@ -16,6 +16,7 @@ export interface AppSettings {
   biometricCredentialId?: string;
   keepAwake?: boolean;
   fingerDraw?: boolean;
+  palmSensitivityPx?: number;
   defaultPaper?: PaperStyle;
 }
 
@@ -191,6 +192,11 @@ export type ScreenName =
   | 'robotics'
   | 'humanbody'
   | 'oldmaps'
+  | 'appliedmath'
+  | 'accountancy'
+  | 'economics'
+  | 'humanities'
+  | 'psychology'
   | 'graph'
   | 'ai'
   | 'search'

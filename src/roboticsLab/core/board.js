@@ -188,21 +188,25 @@ export class Board {
 
   /** Paint textures, build the PCB mesh, compute part bounds. Call once, last. */
   finish() {
-    const { w, h, t } = this, shape = this._shape();
-    const curveSeg = this.quality <= 0.4 ? 14 : 24;
-    const face = new THREE.ShapeGeometry(shape, curveSeg); face.rotateX(-Math.PI / 2);
-    const pos = face.attributes.position, uv = face.attributes.uv;
-    for (let i = 0; i < pos.count; i++) uv.setXY(i, (pos.getX(i) + w / 2) / w, (-pos.getZ(i) + h / 2) / h);
-    face.computeVertexNormals();
-    const top = new THREE.Mesh(face, this._paint('top')); top.receiveShadow = true; top.name = 'pcb-top';
-    const bot = new THREE.Mesh(face, this._paint('bottom')); bot.position.y = -t; bot.receiveShadow = true; bot.name = 'pcb-bottom';
-    const body = new THREE.ExtrudeGeometry(shape, { depth: t, bevelEnabled: false, curveSegments: curveSeg });
-    body.rotateX(-Math.PI / 2); body.translate(0, -t, 0);
-    const edgeMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(this.theme.edge).lerp(new THREE.Color(this.theme.pour), 0.45), roughness: 0.6 });
-    const hidden = new THREE.MeshBasicMaterial({ visible: false });
-    const edge = new THREE.Mesh(body, [hidden, edgeMat]); edge.castShadow = true; edge.receiveShadow = true; edge.name = 'pcb-edge';
-    const pcb = new THREE.Group(); pcb.name = 'pcb'; pcb.userData.isPCB = true; pcb.add(top, bot, edge);
-    this.root.add(pcb);
+    const { w, h, t } = this;
+    let top = null, bot = null, edgeMat = null;
+    if (!Board.skipPaint) {
+      const shape = this._shape();
+      const curveSeg = this.quality <= 0.4 ? 14 : 24;
+      const face = new THREE.ShapeGeometry(shape, curveSeg); face.rotateX(-Math.PI / 2);
+      const pos = face.attributes.position, uv = face.attributes.uv;
+      for (let i = 0; i < pos.count; i++) uv.setXY(i, (pos.getX(i) + w / 2) / w, (-pos.getZ(i) + h / 2) / h);
+      face.computeVertexNormals();
+      top = new THREE.Mesh(face, this._paint('top')); top.receiveShadow = true; top.name = 'pcb-top';
+      bot = new THREE.Mesh(face, this._paint('bottom')); bot.position.y = -t; bot.receiveShadow = true; bot.name = 'pcb-bottom';
+      const body = new THREE.ExtrudeGeometry(shape, { depth: t, bevelEnabled: false, curveSegments: curveSeg });
+      body.rotateX(-Math.PI / 2); body.translate(0, -t, 0);
+      edgeMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(this.theme.edge).lerp(new THREE.Color(this.theme.pour), 0.45), roughness: 0.6 });
+      const hidden = new THREE.MeshBasicMaterial({ visible: false });
+      const edge = new THREE.Mesh(body, [hidden, edgeMat]); edge.castShadow = true; edge.receiveShadow = true; edge.name = 'pcb-edge';
+      const pcb = new THREE.Group(); pcb.name = 'pcb'; pcb.userData.isPCB = true; pcb.add(top, bot, edge);
+      this.root.add(pcb);
+    }
     this.root.updateMatrixWorld(true);
     const inv = new THREE.Matrix4().copy(this.root.matrixWorld).invert();
     for (const p of Object.values(this.parts)) {
@@ -210,21 +214,54 @@ export class Board {
       for (const o of p.objects) bx.union(new THREE.Box3().setFromObject(o));
       p.box = bx.applyMatrix4(inv); p.center = bx.getCenter(new THREE.Vector3());
     }
+    const placed = [];
+    for (const c of this.root.children) {
+      if (c.userData && c.userData.isPCB) continue;
+      const box = new THREE.Box3().setFromObject(c).applyMatrix4(inv);
+      const place = (c.userData && c.userData.place) || { x: w / 2, y: h / 2, rot: 0, side: 'top' };
+      placed.push({
+        partId: (c.userData && c.userData.partId) || null,
+        name: c.name || '',
+        place,
+        xMin: box.min.x + w / 2,
+        xMax: box.max.x + w / 2,
+        yMin: h / 2 - box.max.z,
+        yMax: h / 2 - box.min.z,
+        hMax: box.max.y,
+        hMin: box.min.y,
+      });
+    }
     const root = this.root;
+    const meta = {
+      w,
+      h,
+      t,
+      r: this.r,
+      outline: this.outline,
+      holes: this.holes,
+      theme: this.theme,
+      plating: this.plating,
+      layers: this.layers,
+      placed,
+    };
     return {
-      group: root, parts: this.parts, pins: this.pins, w, h, t,
+      group: root, parts: this.parts, pins: this.pins, w, h, t, meta,
       dispose() {
         root.traverse(o => {
-          if (o.isMesh) { o.geometry.dispose(); }
+          if (o.isMesh && o.geometry) { o.geometry.dispose(); }
         });
-        for (const m of [top.material, bot.material]) {
-          for (const t of [m.map, m.bumpMap, m.roughnessMap]) {
-            if (t) { t.dispose(); if (t.image) { t.image.width = 0; t.image.height = 0; } }
+        for (const m of [top && top.material, bot && bot.material]) {
+          if (!m) continue;
+          for (const tex of [m.map, m.bumpMap, m.roughnessMap]) {
+            if (tex) { tex.dispose(); if (tex.image) { tex.image.width = 0; tex.image.height = 0; } }
           }
           m.dispose();
         }
-        edgeMat.dispose();
+        if (edgeMat) edgeMat.dispose();
       },
     };
   }
 }
+
+Board.skipPaint = false;
+

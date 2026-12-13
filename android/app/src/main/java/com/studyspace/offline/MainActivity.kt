@@ -21,6 +21,7 @@ import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.util.Base64
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.webkit.JavascriptInterface
@@ -76,6 +77,8 @@ class MainActivity : AppCompatActivity() {
     private var cachedInkTag: String? = null
     private var cachedInkRecognizer: DigitalInkRecognizer? = null
     private var activeBiometricPrompt: BiometricPrompt? = null
+    private var lastNativeStylusPingMs: Long = 0L
+    private var lastNativeStylusEraser: Boolean = false
 
     private val btAppUuid: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
 
@@ -1259,6 +1262,53 @@ class MainActivity : AppCompatActivity() {
             builtInZoomControls = false
             displayZoomControls = false
             mediaPlaybackRequiresUserGesture = false
+            if (Build.VERSION.SDK_INT >= 33) {
+                try {
+                    val m = this::class.java.getMethod(
+                        "setStylusHandwritingEnabled",
+                        Boolean::class.javaPrimitiveType
+                    )
+                    m.invoke(this, false)
+                } catch (_: Exception) {
+                    // Method not present on this Android WebView build
+                }
+            }
+        }
+
+        val inspectStylusMotion: (MotionEvent) -> Unit = { ev ->
+            var hasStylus = false
+            var isEraser = false
+            val count = ev.pointerCount
+            for (i in 0 until count) {
+                val tt = ev.getToolType(i)
+                if (tt == MotionEvent.TOOL_TYPE_STYLUS) {
+                    hasStylus = true
+                } else if (tt == MotionEvent.TOOL_TYPE_ERASER) {
+                    hasStylus = true
+                    isEraser = true
+                }
+            }
+            if (hasStylus) {
+                val now = android.os.SystemClock.uptimeMillis()
+                if (now - lastNativeStylusPingMs >= 160L || isEraser != lastNativeStylusEraser) {
+                    lastNativeStylusPingMs = now
+                    lastNativeStylusEraser = isEraser
+                    val eraserFlag = if (isEraser) "true" else "false"
+                    webView.evaluateJavascript(
+                        "window.__slateNativeStylusSeen && window.__slateNativeStylusSeen($eraserFlag);",
+                        null
+                    )
+                }
+            }
+        }
+
+        webView.setOnTouchListener { _, event ->
+            inspectStylusMotion(event)
+            false
+        }
+        webView.setOnGenericMotionListener { _, event ->
+            inspectStylusMotion(event)
+            false
         }
 
         webView.addJavascriptInterface(AndroidNativeBridge(), "AndroidNativeBridge")

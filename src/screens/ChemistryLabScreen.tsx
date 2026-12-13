@@ -36,10 +36,13 @@ import {
   SALT_REAGENTS,
   SALT_SAMPLES,
   TITRATION_PRESETS,
+  calculateTitrationPh,
   evaluateSaltTest,
   type FlameSaltSample,
+  type IndicatorOptionId,
   type PhBenchSample,
   type SaltReactionVisual,
+  type SaltReagentGroup,
   type SaltReagentId,
   type SaltSampleDef,
   type TitrationPreset,
@@ -184,6 +187,18 @@ export const ChemistryLabScreen: React.FC<ChemistryLabScreenProps> = ({
     [presetId]
   );
 
+  // Core-Up Titration Preparation State (zero preloaded solution!)
+  const [weighedMassG, setWeighedMassG] = useState<number>(0);
+  const [flaskDiluted250, setFlaskDiluted250] = useState<boolean>(false);
+  const [pipetteVolumeMl, setPipetteVolumeMl] = useState<number>(0);
+  const [auxH2SO4Added, setAuxH2SO4Added] = useState<boolean>(false);
+  const [flaskWarmed60C, setFlaskWarmed60C] = useState<boolean>(false);
+  const [selectedIndicator, setSelectedIndicator] = useState<IndicatorOptionId>('phenolphthalein');
+  const [indicatorDrops, setIndicatorDrops] = useState<number>(0);
+  const [buretteRinsed, setBuretteRinsed] = useState<boolean>(false);
+  const [buretteFilled, setBuretteFilled] = useState<boolean>(false);
+  const [nozzleBled, setNozzleBled] = useState<boolean>(false);
+
   const [buretteReadingMl, setBuretteReadingMl] = useState<number>(0);
   const [trialStartMl, setTrialStartMl] = useState<number>(0);
   const [isDripping, setIsDripping] = useState<boolean>(false);
@@ -195,32 +210,91 @@ export const ChemistryLabScreen: React.FC<ChemistryLabScreenProps> = ({
   const [titrationCheck, setTitrationCheck] = useState<{ ok: boolean; msg: string } | null>(null);
   const dripTimerRef = useRef<number | null>(null);
 
+  const preparedMolarity = useMemo(() => {
+    if (!flaskDiluted250 || weighedMassG <= 0) return 0;
+    const liters = preset.prep.volumetricFlaskMl / 1000;
+    return +(weighedMassG / (preset.prep.molarMass * liters)).toFixed(4);
+  }, [flaskDiluted250, weighedMassG, preset.prep]);
+
+  const effectiveBuretteMolarity = useMemo(() => {
+    if (preset.prep.prepTarget === 'burette' && preparedMolarity > 0) {
+      return preparedMolarity;
+    }
+    return preset.buretteMolarity;
+  }, [preset, preparedMolarity]);
+
+  const effectiveAnalyteMolarity = useMemo(() => {
+    if (preset.prep.prepTarget === 'flask' && preparedMolarity > 0) {
+      return preparedMolarity;
+    }
+    return preset.hiddenAnalyteMolarity;
+  }, [preset, preparedMolarity]);
+
+  const prepStepsCompleted = useMemo(() => {
+    const s1 = flaskDiluted250 && weighedMassG > 0;
+    const s2 =
+      pipetteVolumeMl >= preset.flaskVolumeMl &&
+      (!preset.prep.requiresDilH2SO4 || auxH2SO4Added) &&
+      (!preset.prep.requiresWarm60C || flaskWarmed60C);
+    const s3 = indicatorDrops >= 2 || preset.prep.recommendedIndicator === 'self';
+    const s4 = buretteRinsed && buretteFilled && nozzleBled;
+    return [s1, s2, s3, s4];
+  }, [
+    flaskDiluted250,
+    weighedMassG,
+    pipetteVolumeMl,
+    preset.flaskVolumeMl,
+    preset.prep,
+    auxH2SO4Added,
+    flaskWarmed60C,
+    indicatorDrops,
+    buretteRinsed,
+    buretteFilled,
+    nozzleBled,
+  ]);
+
+  const isTitrationReady = prepStepsCompleted.every(Boolean);
+
   const equivalenceAddedMl = useMemo(() => {
-    const analyteMmol = preset.flaskVolumeMl * preset.hiddenAnalyteMolarity;
+    const analyteMmol = preset.flaskVolumeMl * effectiveAnalyteMolarity;
     const reqBuretteMmol = analyteMmol * preset.buretteToAnalyteRatio;
-    return reqBuretteMmol / preset.buretteMolarity;
-  }, [preset]);
+    return reqBuretteMmol / Math.max(0.001, effectiveBuretteMolarity);
+  }, [preset.flaskVolumeMl, preset.buretteToAnalyteRatio, effectiveAnalyteMolarity, effectiveBuretteMolarity]);
 
   const volumeAddedInTrial = Math.max(0, +(buretteReadingMl - trialStartMl).toFixed(2));
 
   const flaskVisualColor = useMemo(() => {
+    if (pipetteVolumeMl <= 0) return 'rgba(226, 232, 240, 0.14)';
+    if (preset.prep.recommendedIndicator !== 'self' && indicatorDrops === 0) {
+      // Without indicator drops, acid-base flask stays colorless!
+      return 'rgba(226, 232, 240, 0.35)';
+    }
     const diff = volumeAddedInTrial - equivalenceAddedMl;
     if (diff < -0.25) return preset.preColorHex;
     if (diff <= 0.35) return preset.endpointColorHex;
     return preset.overColorHex;
-  }, [volumeAddedInTrial, equivalenceAddedMl, preset]);
+  }, [
+    pipetteVolumeMl,
+    preset,
+    indicatorDrops,
+    volumeAddedInTrial,
+    equivalenceAddedMl,
+  ]);
 
   const endpointStateText = useMemo(() => {
+    if (!isTitrationReady) return 'Finish 4-Step Lab Prep First';
+    if (preset.prep.recommendedIndicator !== 'self' && selectedIndicator !== preset.prep.recommendedIndicator) {
+      return `Warning: Sub-optimal Indicator (${selectedIndicator})`;
+    }
     const diff = volumeAddedInTrial - equivalenceAddedMl;
     if (diff < -0.25) return 'Before Equivalence';
     if (diff <= 0.35) return 'Endpoint Reached!';
     return 'Overshot Endpoint';
-  }, [volumeAddedInTrial, equivalenceAddedMl]);
+  }, [isTitrationReady, preset.prep.recommendedIndicator, selectedIndicator, volumeAddedInTrial, equivalenceAddedMl]);
 
   const titrationLivePh = useMemo(() => {
-    const delta = volumeAddedInTrial - equivalenceAddedMl;
-    return +(1.7 + 10.6 / (1 + Math.exp(-3.2 * delta))).toFixed(2);
-  }, [volumeAddedInTrial, equivalenceAddedMl]);
+    return calculateTitrationPh(preset, volumeAddedInTrial, equivalenceAddedMl);
+  }, [preset, volumeAddedInTrial, equivalenceAddedMl]);
 
   const meanTitreMl = useMemo(() => {
     if (titreTable.length === 0) return null;
@@ -228,6 +302,10 @@ export const ChemistryLabScreen: React.FC<ChemistryLabScreenProps> = ({
   }, [titreTable]);
 
   const addTitrant = (deltaMl: number) => {
+    if (!isTitrationReady) {
+      onToast('Prepare standard solution, flask analyte + indicator, & fill/bleed burette first');
+      return;
+    }
     setBuretteReadingMl((prev) => {
       if (prev >= 50) {
         setIsDripping(false);
@@ -241,7 +319,7 @@ export const ChemistryLabScreen: React.FC<ChemistryLabScreenProps> = ({
   };
 
   useEffect(() => {
-    if (!isDripping || activeModule !== 'titration') {
+    if (!isDripping || activeModule !== 'titration' || !isTitrationReady) {
       if (dripTimerRef.current) clearInterval(dripTimerRef.current);
       return;
     }
@@ -258,11 +336,22 @@ export const ChemistryLabScreen: React.FC<ChemistryLabScreenProps> = ({
     return () => {
       if (dripTimerRef.current) clearInterval(dripTimerRef.current);
     };
-  }, [isDripping, activeModule]);
+  }, [isDripping, activeModule, isTitrationReady]);
 
   const handleSelectTitrationPreset = (id: string) => {
+    const nextPreset = TITRATION_PRESETS.find((p) => p.id === id) || TITRATION_PRESETS[0];
     setIsDripping(false);
     setPresetId(id);
+    setWeighedMassG(0);
+    setFlaskDiluted250(false);
+    setPipetteVolumeMl(0);
+    setAuxH2SO4Added(false);
+    setFlaskWarmed60C(false);
+    setSelectedIndicator(nextPreset.prep.recommendedIndicator);
+    setIndicatorDrops(0);
+    setBuretteRinsed(false);
+    setBuretteFilled(false);
+    setNozzleBled(false);
     setBuretteReadingMl(0);
     setTrialStartMl(0);
     setTitreTable([]);
@@ -271,14 +360,44 @@ export const ChemistryLabScreen: React.FC<ChemistryLabScreenProps> = ({
     setTitrationHint(false);
   };
 
-  const handleRefillNextTrial = () => {
-    setIsDripping(false);
+  const handleQuickPrepStandard = () => {
+    setWeighedMassG(preset.prep.targetMassG);
+    setFlaskDiluted250(true);
+    setPipetteVolumeMl(preset.flaskVolumeMl);
+    setAuxH2SO4Added(preset.prep.requiresDilH2SO4);
+    setFlaskWarmed60C(preset.prep.requiresWarm60C);
+    setSelectedIndicator(preset.prep.recommendedIndicator);
+    setIndicatorDrops(2);
+    setBuretteRinsed(true);
+    setBuretteFilled(true);
+    setNozzleBled(true);
     setBuretteReadingMl(0);
     setTrialStartMl(0);
-    onToast('Burette refilled to 0.00 mL & fresh flask ready for next trial');
+    onToast(`Prepared exact ${preset.prep.targetMassG.toFixed(3)} g standard & primed burette at 0.00 mL`);
+  };
+
+  const handleRefillNextTrial = () => {
+    if (!flaskDiluted250 || weighedMassG <= 0) {
+      onToast('Weigh and prepare your 250 mL standard solution first');
+      return;
+    }
+    setIsDripping(false);
+    setPipetteVolumeMl(preset.flaskVolumeMl);
+    setAuxH2SO4Added(preset.prep.requiresDilH2SO4);
+    setFlaskWarmed60C(preset.prep.requiresWarm60C);
+    setIndicatorDrops(2);
+    setBuretteFilled(true);
+    setNozzleBled(true);
+    setBuretteReadingMl(0);
+    setTrialStartMl(0);
+    onToast('Fresh 20.0 mL aliquot pipetted & burette refilled to 0.00 mL for next trial');
   };
 
   const handleRecordTitre = () => {
+    if (!isTitrationReady) {
+      onToast('Complete all 4 solution preparation steps before recording a titration reading');
+      return;
+    }
     if (volumeAddedInTrial <= 0) {
       onToast('Dispense titrant into the flask before recording reading');
       return;
@@ -293,7 +412,7 @@ export const ChemistryLabScreen: React.FC<ChemistryLabScreenProps> = ({
     setTitreTable((prev) => [...prev, nextTrial]);
     logJournal(
       'Titration',
-      `Trial ${nextTrial.trialNo}: ${preset.buretteLabel} → ${preset.flaskLabel}`,
+      `Trial ${nextTrial.trialNo}: ${preset.buretteLabel} (${effectiveBuretteMolarity.toFixed(3)} M) → ${preset.flaskLabel}`,
       `Used ${nextTrial.usedMl.toFixed(2)} mL (${endpointStateText})`
     );
     if (buretteReadingMl > 26) {
@@ -312,11 +431,12 @@ export const ChemistryLabScreen: React.FC<ChemistryLabScreenProps> = ({
   };
 
   // =========================================================
-  // MODULE 2: QUALITATIVE SALT ANALYSIS
+  // MODULE 2: QUALITATIVE SALT ANALYSIS (Systematic Preliminary + Anions + Group 0-VI Cations)
   // =========================================================
   const [unknownMode, setUnknownMode] = useState<boolean>(false);
   const [activeSaltId, setActiveSaltId] = useState<string>(SALT_SAMPLES[0].id);
   const [activeReagent, setActiveReagent] = useState<SaltReagentId>('water');
+  const [saltStageFilter, setSaltStageFilter] = useState<'all' | SaltReagentGroup>('all');
   const [testedReagentsBySalt, setTestedReagentsBySalt] = useState<Record<string, SaltReagentId[]>>({});
   const [tubeHeated, setTubeHeated] = useState<boolean>(false);
   const [guessCation, setGuessCation] = useState<string>(CATION_CHOICES[0]);
@@ -331,6 +451,14 @@ export const ChemistryLabScreen: React.FC<ChemistryLabScreenProps> = ({
   const saltVisual: SaltReactionVisual = useMemo(
     () => evaluateSaltTest(activeSalt, activeReagent, tubeHeated),
     [activeSalt, activeReagent, tubeHeated]
+  );
+
+  const filteredSaltReagents = useMemo(
+    () =>
+      saltStageFilter === 'all'
+        ? SALT_REAGENTS
+        : SALT_REAGENTS.filter((r) => r.group === saltStageFilter),
+    [saltStageFilter]
   );
 
   const handleRunSaltReagent = (reagentId: SaltReagentId) => {
@@ -354,11 +482,11 @@ export const ChemistryLabScreen: React.FC<ChemistryLabScreenProps> = ({
     const pick = others[Math.floor(Math.random() * others.length)] || SALT_SAMPLES[0];
     setUnknownMode(true);
     setActiveSaltId(pick.id);
-    setActiveReagent('water');
+    setActiveReagent('dry_heat');
     setTubeHeated(false);
     setSaltVerdict(null);
     logJournal('Salt Analysis', 'Generated Unknown Salt X', `Appearance: ${pick.dryAppearance}`);
-    onToast('Unknown Salt X placed in watch glass — run tests to identify!');
+    onToast('Unknown Salt X placed in watch glass — begin Preliminary Dry & Anion tests!');
   };
 
   // =========================================================
@@ -1088,7 +1216,7 @@ export const ChemistryLabScreen: React.FC<ChemistryLabScreenProps> = ({
       )}
 
       {/* ===================================================================== */}
-      {/* MODULE 1: STUDIO VOLUMETRIC TITRATION BENCH                           */}
+      {/* MODULE 1: CORE-UP VOLUMETRIC TITRATION BENCH (PREP + TITRATE)         */}
       {/* ===================================================================== */}
       {activeModule === 'titration' && (
         <div className="grid gap-4 lg:grid-cols-[1.15fr_1fr]">
@@ -1109,7 +1237,7 @@ export const ChemistryLabScreen: React.FC<ChemistryLabScreenProps> = ({
                 type="button"
                 onClick={handleRefillNextTrial}
                 className="chem-stage-btn flex min-h-[40px] items-center gap-1.5 rounded-xl px-3 text-xs font-semibold whitespace-nowrap"
-                title="Refill burette to 0.00 mL and keep recorded trials"
+                title="Pipette fresh analyte aliquot & refill burette using your prepared standard solution"
               >
                 <RefreshCw className="h-3.5 w-3.5" />
                 Next Trial
@@ -1120,13 +1248,230 @@ export const ChemistryLabScreen: React.FC<ChemistryLabScreenProps> = ({
                 className="chem-stage-btn flex min-h-[40px] items-center gap-1.5 rounded-xl px-3 text-xs font-semibold whitespace-nowrap"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
-                Reset
+                Clear Bench
               </button>
+            </div>
+
+            {/* CORE-UP 4-STEP BENCH PREPARATION STRIP */}
+            <div className="rounded-2xl border border-[var(--chem-stage-border)] bg-[var(--chem-control-bg)] p-3.5">
+              <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--or)]">
+                    Core-Up Solution Preparation ({prepStepsCompleted.filter(Boolean).length}/4 Ready)
+                  </span>
+                  <p className="text-[11px] text-[var(--chem-stage-mute)]">
+                    Weigh solute, make 250 mL standard, pipette analyte + indicator, then rinse &amp; fill burette.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleQuickPrepStandard}
+                  className="chem-stage-btn min-h-[34px] rounded-lg px-2.5 text-[11px] font-semibold"
+                  title="Auto-weigh exact target standard & fill glassware for fast repeat practice"
+                >
+                  Quick-Fill Target
+                </button>
+              </div>
+
+              <div className="grid gap-2.5 sm:grid-cols-2">
+                {/* Step 1: Analytical Balance & 250 mL Volumetric Flask */}
+                <div className="rounded-xl border border-[var(--chem-stage-border)] bg-[var(--card)] p-2.5">
+                  <div className="flex items-center justify-between text-[11px] font-bold">
+                    <span>1. Weigh {preset.prep.soluteFormula} → 250 mL</span>
+                    <span className={prepStepsCompleted[0] ? 'text-emerald-600' : 'text-[var(--or)]'}>
+                      {prepStepsCompleted[0] ? `${preparedMolarity.toFixed(4)} M ✓` : `Target ${preset.prep.targetMassG.toFixed(3)} g`}
+                    </span>
+                  </div>
+                  <div className="mt-1.5 flex items-center justify-between rounded-lg bg-slate-900 px-2.5 py-1.5 font-mono text-xs font-bold text-amber-300 tabular-nums">
+                    <span>BALANCE</span>
+                    <span>{weighedMassG.toFixed(3)} g</span>
+                  </div>
+                  <div className="mt-1.5 flex flex-wrap gap-1">
+                    {[
+                      { lbl: '+0.01g', d: 0.01 },
+                      { lbl: '+0.05g', d: 0.05 },
+                      { lbl: '+0.25g', d: 0.25 },
+                      { lbl: '+0.50g', d: 0.5 },
+                    ].map((b) => (
+                      <button
+                        key={b.lbl}
+                        type="button"
+                        onClick={() => {
+                          setFlaskDiluted250(false);
+                          setWeighedMassG((m) => +(Math.min(5, m + b.d)).toFixed(3));
+                        }}
+                        className="slate-btn min-h-[30px] flex-1 rounded-md px-1.5 font-mono text-[10px] font-bold"
+                      >
+                        {b.lbl}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setWeighedMassG(0);
+                        setFlaskDiluted250(false);
+                      }}
+                      className="slate-btn min-h-[30px] rounded-md px-2 text-[10px] font-semibold"
+                    >
+                      Tare
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (weighedMassG <= 0) {
+                        onToast(`Weigh ${preset.prep.soluteFormula} crystals on the balance first`);
+                        return;
+                      }
+                      setFlaskDiluted250(true);
+                      const m = +(
+                        weighedMassG /
+                        (preset.prep.molarMass * (preset.prep.volumetricFlaskMl / 1000))
+                      ).toFixed(4);
+                      logJournal(
+                        'Titration Prep',
+                        `Prepared ${preset.prep.volumetricFlaskMl} mL ${preset.prep.soluteFormula}`,
+                        `Weighed ${weighedMassG.toFixed(3)} g → ${m.toFixed(4)} M`
+                      );
+                      onToast(`Diluted to 250.0 mL mark: ${m.toFixed(4)} M`);
+                    }}
+                    className={`mt-1.5 min-h-[32px] w-full rounded-lg text-[11px] font-semibold ${
+                      prepStepsCompleted[0] ? 'bg-emerald-600 text-white' : 'slate-btn-or'
+                    }`}
+                  >
+                    {prepStepsCompleted[0] ? '250 mL Volumetric Flask Ready ✓' : 'Dissolve & Dilute to 250 mL Mark'}
+                  </button>
+                </div>
+
+                {/* Step 2, 3, 4: Pipette Flask + Indicator + Rinse/Fill Burette */}
+                <div className="flex flex-col justify-between gap-2 rounded-xl border border-[var(--chem-stage-border)] bg-[var(--card)] p-2.5">
+                  <div>
+                    <div className="flex items-center justify-between text-[11px] font-bold">
+                      <span>2. Pipette Flask &amp; Indicator</span>
+                      <span className={prepStepsCompleted[1] && prepStepsCompleted[2] ? 'text-emerald-600' : 'text-[var(--or)]'}>
+                        {pipetteVolumeMl}/{preset.flaskVolumeMl} mL · {indicatorDrops} drops
+                      </span>
+                    </div>
+                    <div className="mt-1.5 flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setPipetteVolumeMl(preset.flaskVolumeMl)}
+                        className={`min-h-[32px] flex-1 rounded-lg px-2 text-[10px] font-semibold ${
+                          pipetteVolumeMl >= preset.flaskVolumeMl ? 'bg-emerald-600 text-white' : 'slate-btn'
+                        }`}
+                      >
+                        {pipetteVolumeMl >= preset.flaskVolumeMl ? 'Pipetted 20 mL ✓' : 'Pipette 20 mL'}
+                      </button>
+                      {preset.prep.requiresDilH2SO4 && (
+                        <button
+                          type="button"
+                          onClick={() => setAuxH2SO4Added(true)}
+                          className={`min-h-[32px] rounded-lg px-2 text-[10px] font-semibold ${
+                            auxH2SO4Added ? 'bg-emerald-600 text-white' : 'slate-btn'
+                          }`}
+                        >
+                          {auxH2SO4Added ? '+Dil. H₂SO₄ ✓' : '+20 mL H₂SO₄'}
+                        </button>
+                      )}
+                      {preset.prep.requiresWarm60C && (
+                        <button
+                          type="button"
+                          onClick={() => setFlaskWarmed60C(true)}
+                          className={`min-h-[32px] rounded-lg px-2 text-[10px] font-semibold ${
+                            flaskWarmed60C ? 'bg-emerald-600 text-white' : 'slate-btn'
+                          }`}
+                        >
+                          {flaskWarmed60C ? '60°C Hot ✓' : 'Heat 60°C'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Indicator select + 2 drops */}
+                  <div className="flex items-center gap-1.5">
+                    <select
+                      value={selectedIndicator}
+                      onChange={(e) => setSelectedIndicator(e.target.value as IndicatorOptionId)}
+                      className="slate-input min-h-[32px] flex-1 px-2 text-[10px] font-semibold"
+                    >
+                      <option value="phenolphthalein">Phenolphthalein (pH 8.2–10)</option>
+                      <option value="methyl_orange">Methyl Orange (pH 3.1–4.4)</option>
+                      <option value="self">None (KMnO₄ Self-Indicator)</option>
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIndicatorDrops(2);
+                        onToast(`Added 2 drops of ${selectedIndicator === 'self' ? 'Self-Indicator' : selectedIndicator.replace('_', ' ')}`);
+                      }}
+                      className={`min-h-[32px] rounded-lg px-2.5 text-[10px] font-semibold whitespace-nowrap ${
+                        prepStepsCompleted[2] ? 'bg-emerald-600 text-white' : 'slate-btn-or'
+                      }`}
+                    >
+                      {indicatorDrops >= 2 ? 'Added ✓' : '+2 Drops'}
+                    </button>
+                  </div>
+
+                  {/* Step 4: Rinse, Fill Burette & Bleed Air Bubble */}
+                  <div>
+                    <div className="mb-1 flex items-center justify-between text-[11px] font-bold">
+                      <span>4. Burette Setup</span>
+                      <span className={prepStepsCompleted[3] ? 'text-emerald-600' : 'text-[var(--or)]'}>
+                        {prepStepsCompleted[3] ? 'Primed 0.00 mL ✓' : 'Empty Glass'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setBuretteRinsed(true)}
+                        className={`min-h-[32px] rounded-lg px-1.5 text-[10px] font-semibold ${
+                          buretteRinsed ? 'bg-emerald-600 text-white' : 'slate-btn'
+                        }`}
+                      >
+                        {buretteRinsed ? 'Rinsed ✓' : '1. Rinse'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!buretteRinsed) {
+                            onToast('Rinse burette with titrant before filling');
+                            return;
+                          }
+                          setBuretteFilled(true);
+                          setBuretteReadingMl(0);
+                          setTrialStartMl(0);
+                        }}
+                        className={`min-h-[32px] rounded-lg px-1.5 text-[10px] font-semibold ${
+                          buretteFilled ? 'bg-emerald-600 text-white' : 'slate-btn'
+                        }`}
+                      >
+                        {buretteFilled ? 'Filled ✓' : '2. Fill'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!buretteFilled) {
+                            onToast('Fill burette above 0 mark first');
+                            return;
+                          }
+                          setNozzleBled(true);
+                          onToast('Nozzle tip air bubble removed — meniscus zeroed at 0.00 mL!');
+                        }}
+                        className={`min-h-[32px] rounded-lg px-1.5 text-[10px] font-semibold ${
+                          nozzleBled ? 'bg-emerald-600 text-white' : 'slate-btn-or'
+                        }`}
+                      >
+                        {nozzleBled ? 'Bled ✓' : '3. Bleed Tip'}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
             </div>
 
             {/* Apparatus Stage: Retort Stand + Burette + Porcelain Tile / Optional Stirrer + Optical Loupe */}
             <div className="grid items-center gap-4 sm:grid-cols-[1fr_195px]">
-              <svg viewBox="0 0 270 335" className="mx-auto h-[325px] w-full max-w-[270px] select-none drop-shadow-[0_10px_20px_rgba(0,0,0,0.22)]">
+              <svg viewBox="0 0 270 335" className="mx-auto h-[310px] w-full max-w-[265px] select-none drop-shadow-[0_10px_20px_rgba(0,0,0,0.22)]">
                 <defs>
                   <clipPath id="burTubeClip2">
                     <rect x="118" y="20" width="20" height="145" />
@@ -1149,22 +1494,23 @@ export const ChemistryLabScreen: React.FC<ChemistryLabScreenProps> = ({
                 {/* Cast-Iron Retort Base & Chrome Rod */}
                 <rect x="26" y="302" width="204" height="14" rx="3" fill="#3f434a" stroke="#272a2f" strokeWidth="1.2" />
                 <rect x="44" y="12" width="9" height="290" rx="2" fill="url(#steelRod)" stroke="#4b5563" strokeWidth="0.6" />
-                {/* Bosshead & Rubber-Jaws Burette Clamp */}
                 <rect x="49" y="74" width="69" height="8" rx="2" fill="#9ca3af" stroke="#6b7280" strokeWidth="0.7" />
                 <circle cx="53" cy="78" r="5" fill="#4b5563" />
                 <rect x="138" y="73" width="8" height="10" rx="2" fill="#4b5563" />
 
-                {/* Burette Liquid Fill */}
-                <g clipPath="url(#burTubeClip2)">
-                  <rect
-                    x="116"
-                    y={20 + (buretteReadingMl / 50) * 145}
-                    width="24"
-                    height={Math.max(0, 145 - (buretteReadingMl / 50) * 145)}
-                    fill={preset.buretteColorHex}
-                  />
-                  <ellipse cx="128" cy={20 + (buretteReadingMl / 50) * 145} rx="10" ry="2.2" fill="rgba(255,255,255,0.72)" />
-                </g>
+                {/* Burette Liquid Fill ONLY when student has filled the burette */}
+                {buretteFilled && (
+                  <g clipPath="url(#burTubeClip2)">
+                    <rect
+                      x="116"
+                      y={20 + (buretteReadingMl / 50) * 145}
+                      width="24"
+                      height={Math.max(0, 145 - (buretteReadingMl / 50) * 145)}
+                      fill={preset.buretteColorHex}
+                    />
+                    <ellipse cx="128" cy={20 + (buretteReadingMl / 50) * 145} rx="10" ry="2.2" fill="rgba(255,255,255,0.72)" />
+                  </g>
+                )}
 
                 {/* Burette Glass Outline + Fine Graduation Ticks */}
                 <path
@@ -1208,7 +1554,7 @@ export const ChemistryLabScreen: React.FC<ChemistryLabScreenProps> = ({
                   />
                 )}
 
-                {/* White Glazed Porcelain Tile (Default) OR Optional Magnetic Stirrer Base */}
+                {/* White Glazed Porcelain Tile OR Magnetic Stirrer Base */}
                 {stirrerOn ? (
                   <g>
                     <rect x="74" y="292" width="108" height="12" rx="3" fill="#2b2f36" stroke="#4b5563" strokeWidth="1.2" />
@@ -1219,36 +1565,39 @@ export const ChemistryLabScreen: React.FC<ChemistryLabScreenProps> = ({
                   <rect x="74" y="293" width="108" height="9" rx="2" fill="#f8fafc" stroke="#9ca3af" strokeWidth="1.2" />
                 )}
 
-                {/* Conical Flask + Solution + Optional PTFE Stir-bar */}
-                <g clipPath="url(#titFlaskClip2)">
-                  <rect
-                    x="70"
-                    y={254 - Math.min(26, volumeAddedInTrial * 0.42)}
-                    width="115"
-                    height="58"
-                    fill={flaskVisualColor}
-                  />
-                  <ellipse
-                    cx="128"
-                    cy={254 - Math.min(26, volumeAddedInTrial * 0.42)}
-                    rx="32"
-                    ry="3.6"
-                    fill="rgba(255,255,255,0.45)"
-                  />
-                  {stirrerOn && (
+                {/* Conical Flask + Solution (only visible once pipetted!) */}
+                {pipetteVolumeMl > 0 && (
+                  <g clipPath="url(#titFlaskClip2)">
                     <rect
-                      x="119"
-                      y="286"
-                      width="18"
-                      height="4"
-                      rx="2"
-                      fill="#ffffff"
-                      stroke="#cbd5e1"
-                      strokeWidth="0.6"
-                      className="chem-stirbar"
+                      x="70"
+                      y={254 - Math.min(26, volumeAddedInTrial * 0.42)}
+                      width="115"
+                      height="58"
+                      fill={flaskVisualColor}
                     />
-                  )}
-                </g>
+                    <ellipse
+                      cx="128"
+                      cy={254 - Math.min(26, volumeAddedInTrial * 0.42)}
+                      rx="32"
+                      ry="3.6"
+                      fill="rgba(255,255,255,0.45)"
+                    />
+                    {stirrerOn && (
+                      <rect
+                        x="119"
+                        y="286"
+                        width="18"
+                        height="4"
+                        rx="2"
+                        fill="#ffffff"
+                        stroke="#cbd5e1"
+                        strokeWidth="0.6"
+                        className="chem-stirbar"
+                      />
+                    )}
+                  </g>
+                )}
+
                 <path
                   d="M 114 202 L 116 202 L 116 224 L 80 282 Q 76 292 88 292 L 168 292 Q 180 292 176 282 L 140 224 L 140 202 L 142 202"
                   fill="url(#burSheen)"
@@ -1256,11 +1605,10 @@ export const ChemistryLabScreen: React.FC<ChemistryLabScreenProps> = ({
                   strokeWidth="2"
                   strokeLinecap="round"
                 />
-                {/* Etched Flask Markings */}
                 <line x1="142" y1="256" x2="152" y2="256" stroke="var(--chem-glass-stroke)" strokeOpacity="0.45" strokeWidth="1" />
                 <line x1="149" y1="272" x2="160" y2="272" stroke="var(--chem-glass-stroke)" strokeOpacity="0.45" strokeWidth="1" />
                 <text x="128" y="329" textAnchor="middle" fontSize="9.5" fill="var(--chem-stage-ink)" className="font-semibold">
-                  {preset.flaskLabel}
+                  {pipetteVolumeMl > 0 ? preset.flaskLabel : 'Empty 250 mL Conical Flask'}
                 </text>
               </svg>
 
@@ -1272,27 +1620,35 @@ export const ChemistryLabScreen: React.FC<ChemistryLabScreenProps> = ({
                   </div>
                   <svg viewBox="0 0 110 110" className="h-[104px] w-[104px] rounded-full border-2 border-[#4b5563] bg-[#f8fafc]">
                     <rect x="35" y="0" width="40" height="110" fill="rgba(148,163,184,0.12)" />
-                    <rect x="35" y="55" width="40" height="55" fill={preset.buretteColorHex} />
-                    <path d="M 35 50 Q 55 59 75 50 L 75 56 L 35 56 Z" fill="rgba(148,163,184,0.38)" />
-                    <line x1="16" y1="55" x2="94" y2="55" stroke="#ea580c" strokeWidth="1.2" strokeDasharray="3 2" />
-                    {loupeTicks.map((tk) => {
-                      const offsetY = 55 + (tk - buretteReadingMl) * 44;
-                      if (offsetY < 8 || offsetY > 102) return null;
-                      return (
-                        <g key={tk}>
-                          <line x1="35" y1={offsetY} x2="50" y2={offsetY} stroke="#334155" strokeWidth="1.2" />
-                          <text x="80" y={offsetY + 3} fontSize="7.5" fill="#1e293b" className="font-mono font-semibold">
-                            {tk.toFixed(1)}
-                          </text>
-                        </g>
-                      );
-                    })}
+                    {buretteFilled ? (
+                      <>
+                        <rect x="35" y="55" width="40" height="55" fill={preset.buretteColorHex} />
+                        <path d="M 35 50 Q 55 59 75 50 L 75 56 L 35 56 Z" fill="rgba(148,163,184,0.38)" />
+                        <line x1="16" y1="55" x2="94" y2="55" stroke="#ea580c" strokeWidth="1.2" strokeDasharray="3 2" />
+                        {loupeTicks.map((tk) => {
+                          const offsetY = 55 + (tk - buretteReadingMl) * 44;
+                          if (offsetY < 8 || offsetY > 102) return null;
+                          return (
+                            <g key={tk}>
+                              <line x1="35" y1={offsetY} x2="50" y2={offsetY} stroke="#334155" strokeWidth="1.2" />
+                              <text x="80" y={offsetY + 3} fontSize="7.5" fill="#1e293b" className="font-mono font-semibold">
+                                {tk.toFixed(1)}
+                              </text>
+                            </g>
+                          );
+                        })}
+                      </>
+                    ) : (
+                      <text x="55" y="57" textAnchor="middle" fontSize="8.5" fill="#64748b" className="font-bold">
+                        EMPTY
+                      </text>
+                    )}
                   </svg>
                 </div>
 
                 <div className="chem-lcd p-3 text-center">
                   <div className="text-[10px] font-semibold tracking-wider text-slate-400">
-                    BURETTE {buretteReadingMl.toFixed(2)} mL · pH {titrationLivePh.toFixed(2)}
+                    {buretteFilled ? `BURETTE ${buretteReadingMl.toFixed(2)} mL` : 'BURETTE EMPTY'} · pH {titrationLivePh.toFixed(2)}
                   </div>
                   <div className="mt-0.5 font-mono text-2xl font-bold text-amber-400 tabular-nums">
                     {volumeAddedInTrial.toFixed(2)} <span className="text-xs text-slate-400">mL</span>
@@ -1320,10 +1676,16 @@ export const ChemistryLabScreen: React.FC<ChemistryLabScreenProps> = ({
             <div className="chem-bench-floor -mx-5 -mb-5 flex flex-wrap items-center gap-2 p-4">
               <button
                 type="button"
-                onClick={() => setIsDripping((d) => !d)}
+                onClick={() => {
+                  if (!isTitrationReady) {
+                    onToast('Complete all 4 prep steps (weigh solute, pipette flask, indicator, fill burette) first');
+                    return;
+                  }
+                  setIsDripping((d) => !d);
+                }}
                 className={`flex min-h-[42px] flex-1 items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-semibold whitespace-nowrap ${
                   isDripping ? 'slate-btn-or' : 'slate-btn-inv'
-                }`}
+                } ${!isTitrationReady ? 'opacity-60' : ''}`}
               >
                 {isDripping ? <Square className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
                 {isDripping ? 'Close Stopcock' : 'Start Continuous Drip'}
@@ -1341,7 +1703,9 @@ export const ChemistryLabScreen: React.FC<ChemistryLabScreenProps> = ({
                     setIsDripping(false);
                     addTitrant(btn.val);
                   }}
-                  className="chem-stage-btn min-h-[42px] rounded-xl px-3 font-mono text-xs font-semibold tabular-nums whitespace-nowrap"
+                  className={`chem-stage-btn min-h-[42px] rounded-xl px-3 font-mono text-xs font-semibold tabular-nums whitespace-nowrap ${
+                    !isTitrationReady ? 'opacity-60' : ''
+                  }`}
                 >
                   {btn.lbl}
                 </button>
@@ -1355,7 +1719,7 @@ export const ChemistryLabScreen: React.FC<ChemistryLabScreenProps> = ({
                 <div>
                   <h3 className="text-sm font-bold">Observation Table (Concordant Titres)</h3>
                   <p className="text-xs text-[var(--mute)]">
-                    Stop at the persistent endpoint color, then record your reading.
+                    Stop at persistent endpoint color, then record your reading.
                   </p>
                 </div>
                 <button
@@ -1382,7 +1746,7 @@ export const ChemistryLabScreen: React.FC<ChemistryLabScreenProps> = ({
                     {titreTable.length === 0 ? (
                       <tr>
                         <td colSpan={5} className="py-5 text-center font-sans text-xs text-[var(--mute)]">
-                          No readings recorded yet. Titrate slowly near the endpoint!
+                          No readings recorded yet. Finish 4-step preparation, then titrate slowly!
                         </td>
                       </tr>
                     ) : (
@@ -1423,10 +1787,10 @@ export const ChemistryLabScreen: React.FC<ChemistryLabScreenProps> = ({
                 </table>
               </div>
 
-              {/* Live pH vs Volume Added Equivalence Curve */}
+              {/* Live Physicochemical pH vs Volume Added Equivalence Curve */}
               <div className="slate-subcard p-2.5">
                 <div className="mb-1 flex items-center justify-between text-[10px] font-semibold text-[var(--mute)]">
-                  <span>LIVE TITRATION pH CURVE</span>
+                  <span>PHYSICOCHEMICAL TITRATION CURVE</span>
                   <span className="font-mono tabular-nums">
                     pH {titrationLivePh.toFixed(2)} at {volumeAddedInTrial.toFixed(2)} mL
                   </span>
@@ -1438,18 +1802,18 @@ export const ChemistryLabScreen: React.FC<ChemistryLabScreenProps> = ({
                   {(() => {
                     const maxV = Math.max(28, Math.ceil(equivalenceAddedMl * 1.45));
                     const pts: string[] = [];
-                    for (let i = 0; i <= 44; i++) {
-                      const v = (i / 44) * maxV;
-                      const ph = 1.7 + 10.6 / (1 + Math.exp(-3.2 * (v - equivalenceAddedMl)));
+                    for (let i = 0; i <= 48; i++) {
+                      const v = (i / 48) * maxV;
+                      const ph = calculateTitrationPh(preset, v, equivalenceAddedMl);
                       const x = 26 + (v / maxV) * 218;
-                      const y = 72 - ((ph - 1) / 13) * 60;
+                      const y = 72 - ((ph - 0.5) / 13) * 60;
                       pts.push(`${i === 0 ? 'M' : 'L'} ${x.toFixed(1)} ${y.toFixed(1)}`);
                     }
                     const curX = 26 + Math.min(1, volumeAddedInTrial / maxV) * 218;
-                    const curY = 72 - ((titrationLivePh - 1) / 13) * 60;
+                    const curY = 72 - ((titrationLivePh - 0.5) / 13) * 60;
                     return (
                       <>
-                        <path d={pts.join(' ')} fill="none" stroke="rgba(249,115,22,0.45)" strokeWidth="1.6" />
+                        <path d={pts.join(' ')} fill="none" stroke="rgba(249,115,22,0.52)" strokeWidth="1.7" />
                         <circle cx={curX} cy={curY} r="4" fill="var(--or)" stroke="#ffffff" strokeWidth="1.2" />
                       </>
                     );
@@ -1475,7 +1839,11 @@ export const ChemistryLabScreen: React.FC<ChemistryLabScreenProps> = ({
 
               {titrationHint && (
                 <div className="slate-subcard p-3 text-xs leading-relaxed text-[var(--ink)]">
-                  {preset.hint}
+                  <div>{preset.hint}</div>
+                  <div className="mt-1 font-mono text-[11px] font-semibold text-[var(--or)]">
+                    Your prepared {preset.prep.soluteFormula}:{' '}
+                    {preparedMolarity > 0 ? `${preparedMolarity.toFixed(4)} M` : 'not yet dissolved to 250 mL'}
+                  </div>
                 </div>
               )}
 
@@ -1498,8 +1866,8 @@ export const ChemistryLabScreen: React.FC<ChemistryLabScreenProps> = ({
                     setTitrationCheck({
                       ok,
                       msg: ok
-                        ? `Correct! True molarity = ${expectedTitrationMolarity.toFixed(3)} M.`
-                        : `Not quite. Equivalence occurs at ${equivalenceAddedMl.toFixed(2)} mL; check stoichiometry ratio.`,
+                        ? `Correct! True molarity = ${expectedTitrationMolarity.toFixed(3)} M (your prepared endpoint was ${equivalenceAddedMl.toFixed(2)} mL).`
+                        : `Not quite. With your ${preparedMolarity > 0 ? `${preparedMolarity.toFixed(3)} M ` : ''}standard, endpoint is at ${equivalenceAddedMl.toFixed(2)} mL; check stoichiometry.`,
                     });
                   }}
                   className="slate-btn-or flex min-h-[42px] items-center gap-1.5 rounded-xl px-4 text-xs font-semibold whitespace-nowrap shrink-0"
@@ -1524,7 +1892,7 @@ export const ChemistryLabScreen: React.FC<ChemistryLabScreenProps> = ({
       )}
 
       {/* ===================================================================== */}
-      {/* MODULE 2: QUALITATIVE SALT ANALYSIS (Dropper Bottles + Lab Stage)     */}
+      {/* MODULE 2: SYSTEMATIC QUALITATIVE SALT ANALYSIS (PRELIM + ANION + 0-VI)*/}
       {/* ===================================================================== */}
       {activeModule === 'salts' && (
         <div className="grid gap-4 lg:grid-cols-[1.08fr_1fr]">
@@ -1544,7 +1912,9 @@ export const ChemistryLabScreen: React.FC<ChemistryLabScreenProps> = ({
                 >
                   {SALT_SAMPLES.map((s) => (
                     <option key={s.id} value={s.id}>
-                      {unknownMode ? 'Unknown Salt X (Masked)' : `${s.formula} — ${s.name}`}
+                      {unknownMode
+                        ? 'Unknown Salt X (Masked)'
+                        : `${s.formula} — ${s.name} (${s.cationGroupLabel} / ${s.anionGroupLabel})`}
                     </option>
                   ))}
                 </select>
@@ -1565,7 +1935,7 @@ export const ChemistryLabScreen: React.FC<ChemistryLabScreenProps> = ({
                   setTubeHeated(nextHeat);
                   const res = evaluateSaltTest(activeSalt, activeReagent, nextHeat);
                   if (nextHeat) {
-                    logJournal('Salt Analysis', `Warmed test tube over Bunsen burner`, res.observation);
+                    logJournal('Salt Analysis', 'Warmed test tube over Bunsen burner', res.observation);
                   }
                 }}
                 className={`flex min-h-[40px] items-center gap-1.5 rounded-xl px-3 text-xs font-semibold whitespace-nowrap shrink-0 ${
@@ -1577,7 +1947,7 @@ export const ChemistryLabScreen: React.FC<ChemistryLabScreenProps> = ({
               </button>
             </div>
 
-            <div className="grid items-center gap-4 sm:grid-cols-[1fr_200px]">
+            <div className="grid items-center gap-4 sm:grid-cols-[1fr_205px]">
               <svg viewBox="0 0 185 255" className="mx-auto h-[238px] w-[178px] select-none">
                 <defs>
                   <clipPath id="saltTubeClip2">
@@ -1602,6 +1972,20 @@ export const ChemistryLabScreen: React.FC<ChemistryLabScreenProps> = ({
                 <g clipPath="url(#saltTubeClip2)">
                   <rect x="64" y="104" width="56" height="94" fill={saltVisual.liquidHex} />
                   <ellipse cx="92" cy="104" rx="27" ry="3.5" fill="rgba(255,255,255,0.48)" />
+
+                  {/* Ammonium NH4Cl Sublimate Ring on upper cool wall */}
+                  {saltVisual.sublimateRing && (
+                    <rect x="64" y="56" width="56" height="14" fill="rgba(248, 250, 252, 0.85)" />
+                  )}
+
+                  {/* Nitrate Brown Ring at Conc. H2SO4 + FeSO4 junction */}
+                  {saltVisual.brownRing && (
+                    <g>
+                      <rect x="64" y="148" width="56" height="48" fill="rgba(254, 249, 195, 0.45)" />
+                      <rect x="64" y="142" width="56" height="9" fill="#451a03" fillOpacity="0.92" />
+                    </g>
+                  )}
+
                   {saltVisual.precipitateHex && (
                     <path
                       d="M 64 172 Q 92 164 120 172 L 120 198 L 64 198 Z"
@@ -1631,7 +2015,22 @@ export const ChemistryLabScreen: React.FC<ChemistryLabScreenProps> = ({
                 {/* Wooden Test Tube Holder */}
                 <rect x="120" y="76" width="50" height="8" rx="3" fill="#92400e" stroke="#78350f" strokeWidth="1" />
 
-                {tubeHeated && (
+                {/* Platinum Wire Loop + Colored Flame when testing flame_pt */}
+                {activeReagent === 'flame_pt' && (
+                  <g>
+                    <line x1="12" y1="215" x2="84" y2="215" stroke="#94a3b8" strokeWidth="2.2" />
+                    <circle cx="88" cy="215" r="5" fill="none" stroke="#cbd5e1" strokeWidth="1.8" />
+                    <path
+                      d="M 92 198 C 76 210, 79 229, 92 236 C 105 229, 108 210, 92 198 Z"
+                      fill={saltVisual.flameOverlayHex || '#2563eb'}
+                      fillOpacity="0.88"
+                      filter="url(#saltFlameBlur)"
+                    />
+                    <rect x="85" y="236" width="14" height="15" fill="#525866" />
+                  </g>
+                )}
+
+                {tubeHeated && activeReagent !== 'flame_pt' && (
                   <g>
                     <path d="M 92 198 C 80 212, 82 228, 92 234 C 102 228, 104 212, 92 198 Z" fill="#2563eb" fillOpacity="0.78" filter="url(#saltFlameBlur)" />
                     <path d="M 92 206 C 86 215, 87 226, 92 229 C 97 226, 98 215, 92 206 Z" fill="#93c5fd" />
@@ -1663,7 +2062,7 @@ export const ChemistryLabScreen: React.FC<ChemistryLabScreenProps> = ({
                 {saltVisual.precipitateLabel && (
                   <div className="rounded-2xl border border-[var(--or)]/40 bg-[var(--card)] p-3">
                     <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--or)]">
-                      Precipitate
+                      Key Finding
                     </div>
                     <div className="mt-0.5 text-xs font-semibold text-[var(--ink)]">
                       {saltVisual.precipitateLabel}
@@ -1686,16 +2085,38 @@ export const ChemistryLabScreen: React.FC<ChemistryLabScreenProps> = ({
           </div>
 
           <div className="flex flex-col gap-4">
-            {/* Glass Reagent Dropper Bottle Shelf */}
+            {/* Systematic Group Stage Tabs + Reagent Dropper Shelf */}
             <div className="slate-card flex flex-col gap-3 p-4">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="text-sm font-bold">Reagent Dropper Shelf</h3>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-bold">Systematic Analytical Shelf</h3>
                 <span className="font-mono text-[11px] font-semibold text-[var(--mute)] tabular-nums">
                   {(testedReagentsBySalt[`${activeSalt.id}:${unknownMode ? 'unk' : 'kn'}`] || []).length}/{SALT_REAGENTS.length} Tested
                 </span>
               </div>
-              <div className="grid grid-cols-2 gap-2">
-                {SALT_REAGENTS.map((r) => {
+
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  { id: 'all' as const, lbl: 'All (21)' },
+                  { id: 'preliminary' as const, lbl: '1. Dry & Flame' },
+                  { id: 'anions' as const, lbl: '2. Anion Bench' },
+                  { id: 'cat_0_2' as const, lbl: '3. Cations 0–II' },
+                  { id: 'cat_3_6' as const, lbl: '4. Cations III–VI' },
+                ].map((grp) => (
+                  <button
+                    key={grp.id}
+                    type="button"
+                    onClick={() => setSaltStageFilter(grp.id)}
+                    className={`min-h-[34px] rounded-lg px-2.5 text-[11px] font-semibold transition ${
+                      saltStageFilter === grp.id ? 'slate-btn-or' : 'slate-btn'
+                    }`}
+                  >
+                    {grp.lbl}
+                  </button>
+                ))}
+              </div>
+
+              <div className="grid max-h-[340px] grid-cols-2 gap-2 overflow-y-auto pr-0.5">
+                {filteredSaltReagents.map((r) => {
                   const isSel = r.id === activeReagent;
                   const testedList = testedReagentsBySalt[`${activeSalt.id}:${unknownMode ? 'unk' : 'kn'}`] || [];
                   const wasTested = testedList.includes(r.id);
@@ -1704,14 +2125,13 @@ export const ChemistryLabScreen: React.FC<ChemistryLabScreenProps> = ({
                       key={r.id}
                       type="button"
                       onClick={() => handleRunSaltReagent(r.id)}
-                      className={`flex items-center gap-2.5 rounded-xl border px-2.5 py-2 text-left transition ${
+                      className={`flex min-h-[52px] items-center gap-2 rounded-xl border px-2.5 py-2 text-left transition ${
                         isSel
                           ? 'border-[var(--or)] bg-[var(--inv)] text-[var(--invt)]'
                           : 'border-[var(--line)] bg-[var(--card2)] hover:border-[var(--or)]'
                       }`}
                     >
-                      {/* Dropper Bottle SVG Icon */}
-                      <svg viewBox="0 0 28 38" className="h-[34px] w-[26px] shrink-0" aria-hidden="true">
+                      <svg viewBox="0 0 28 38" className="h-[32px] w-[24px] shrink-0" aria-hidden="true">
                         <rect x="11" y="2" width="6" height="8" rx="2" fill="#dc2626" />
                         <rect x="9" y="9" width="10" height="4" rx="1" fill="#475569" />
                         <rect x="5" y="13" width="18" height="22" rx="4" fill={r.bottleTint} stroke="currentColor" strokeWidth="1.4" className="opacity-90" />
@@ -1719,7 +2139,7 @@ export const ChemistryLabScreen: React.FC<ChemistryLabScreenProps> = ({
                       </svg>
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center justify-between gap-1">
-                          <span className="truncate font-mono text-xs font-bold">{r.formula}</span>
+                          <span className="truncate font-mono text-[11px] font-bold">{r.formula}</span>
                           {wasTested && (
                             <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
                           )}
@@ -1772,8 +2192,8 @@ export const ChemistryLabScreen: React.FC<ChemistryLabScreenProps> = ({
                   setSaltVerdict({
                     ok,
                     msg: ok
-                      ? `Correct! The salt is ${activeSalt.name} (${activeSalt.formula}).`
-                      : `Incorrect (${guessCation} & ${guessAnion}). Re-check Group A/B anion & wet cation tests.`,
+                      ? `Correct! Salt X is ${activeSalt.name} (${activeSalt.formula}) — ${activeSalt.cationGroupLabel} Cation & ${activeSalt.anionGroupLabel} Anion.`
+                      : `Incorrect (${guessCation} & ${guessAnion}). Systematic check: test Preliminary/Anion bench then walk Cation Groups 0 → VI.`,
                   });
                   if (ok) {
                     setUnknownMode(false);

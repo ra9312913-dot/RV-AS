@@ -36,6 +36,24 @@ import {
   parseGraphInput,
 } from '../utils/mathGraphParser';
 import { ScratchPadModal } from '../components/ScratchPadModal';
+import {
+  createStylusGuardState,
+  hasLockedDrawingPointer,
+  initGlobalStylusMonitor,
+  isContactOversized,
+  isHardwareStylusEvent,
+  isPointerLockedForDrawing,
+  isStylusEraserEvent,
+  lockPointerForDrawing,
+  markHardwareStylusActivity,
+  noteStylusHoverEvent,
+  releaseLockedPointer,
+  resolveCanvasPointerAction,
+  safeCoalescedEvents,
+  touchDrawActivity,
+  usePalmSensitivity,
+} from '../utils/stylusInput';
+import { PalmSensitivitySlider } from '../components/PalmSensitivitySlider';
 
 interface GraphingScreenProps {
   fingerDraw: boolean;
@@ -240,6 +258,7 @@ export const GraphingScreen: React.FC<GraphingScreenProps> = ({
   onToggleFingerDraw,
   onToast,
 }) => {
+  const [palmThreshold] = usePalmSensitivity();
   const [expressions, setExpressions] = useState<GraphExpression[]>(DEFAULT_EXPRESSIONS);
   const [sliders, setSliders] = useState<Record<string, SliderState>>({
     a: { value: 1, min: -5, max: 5, step: 0.1 },
@@ -266,8 +285,13 @@ export const GraphingScreen: React.FC<GraphingScreenProps> = ({
   const eqInkCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const eqActiveStrokeRef = useRef<Stroke | null>(null);
   const eqPointerIdRef = useRef<number | null>(null);
+  const eqStylusGuardRef = useRef(createStylusGuardState());
   const eqStrokesRef = useRef<Stroke[]>([]);
   eqStrokesRef.current = eqStrokes;
+
+  useEffect(() => {
+    initGlobalStylusMonitor();
+  }, []);
 
   // Geometry builder inputs
   const [geoKind, setGeoKind] = useState<'segment' | 'circle' | 'triangle'>('triangle');
@@ -1375,14 +1399,59 @@ export const GraphingScreen: React.FC<GraphingScreenProps> = ({
     };
   };
 
+  const cancelEqStroke = (pointerId?: number) => {
+    const matchesPointer =
+      pointerId === undefined ||
+      eqPointerIdRef.current === pointerId ||
+      isPointerLockedForDrawing(eqStylusGuardRef.current, pointerId);
+    if (!matchesPointer) return;
+
+    releaseLockedPointer(eqStylusGuardRef.current, pointerId);
+    eqPointerIdRef.current = null;
+    eqActiveStrokeRef.current = null;
+    drawEqPad(null);
+  };
+
+  const handleEqPointerHover = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    noteStylusHoverEvent(e.nativeEvent, eqStylusGuardRef.current);
+  };
+
   const handleEqPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (e.pointerType === 'touch' && !fingerDraw) {
-      onToast('Stylus-only mode: tap "Finger: On" to write with your finger');
+    noteStylusHoverEvent(e.nativeEvent, eqStylusGuardRef.current);
+
+    if (isContactOversized(e.nativeEvent, palmThreshold)) {
+      cancelEqStroke(e.pointerId);
       return;
     }
+
+    if (
+      hasLockedDrawingPointer(eqStylusGuardRef.current) &&
+      !isPointerLockedForDrawing(eqStylusGuardRef.current, e.pointerId)
+    ) {
+      return;
+    }
+
+    const action = resolveCanvasPointerAction(
+      e.nativeEvent,
+      fingerDraw,
+      eqStylusGuardRef.current,
+      Date.now(),
+      palmThreshold
+    );
+    if (action !== 'draw') {
+      if (action === 'pan') {
+        onToast('Stylus-only mode: tap "Finger: On" to write with your finger');
+      }
+      return;
+    }
+
+    if (!lockPointerForDrawing(eqStylusGuardRef.current, e.nativeEvent)) {
+      return;
+    }
+
     e.preventDefault();
     e.currentTarget.setPointerCapture?.(e.pointerId);
-    const isBarrelEraser = e.pointerType === 'pen' && ((e.buttons & 32) === 32 || e.button === 5);
+    const isBarrelEraser = isStylusEraserEvent(e.nativeEvent);
     const effectiveTool: InkTool = isBarrelEraser ? 'eraser' : eqTool;
     const stroke: Stroke = {
       id: uid(),
@@ -1397,14 +1466,47 @@ export const GraphingScreen: React.FC<GraphingScreenProps> = ({
   };
 
   const handleEqPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (eqPointerIdRef.current !== e.pointerId || !eqActiveStrokeRef.current) return;
+    noteStylusHoverEvent(e.nativeEvent, eqStylusGuardRef.current);
+
+    if (isContactOversized(e.nativeEvent, palmThreshold)) {
+      cancelEqStroke(e.pointerId);
+      return;
+    }
+
+    if (
+      eqPointerIdRef.current !== e.pointerId ||
+      !isPointerLockedForDrawing(eqStylusGuardRef.current, e.pointerId) ||
+      !eqActiveStrokeRef.current
+    ) {
+      return;
+    }
+    touchDrawActivity(eqStylusGuardRef.current);
+    if (isHardwareStylusEvent(e.nativeEvent)) {
+      markHardwareStylusActivity(eqStylusGuardRef.current);
+    }
     e.preventDefault();
-    eqActiveStrokeRef.current.points.push(toEqPadPoint(e.clientX, e.clientY, e.pressure));
+    for (const ce of safeCoalescedEvents(e.nativeEvent as PointerEvent, palmThreshold)) {
+      eqActiveStrokeRef.current.points.push(toEqPadPoint(ce.clientX, ce.clientY, ce.pressure));
+    }
     drawEqPad(eqActiveStrokeRef.current);
   };
 
   const handleEqPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (eqPointerIdRef.current !== e.pointerId || !eqActiveStrokeRef.current) return;
+    if (isContactOversized(e.nativeEvent, palmThreshold)) {
+      cancelEqStroke(e.pointerId);
+      return;
+    }
+    if (
+      eqPointerIdRef.current !== e.pointerId &&
+      !isPointerLockedForDrawing(eqStylusGuardRef.current, e.pointerId)
+    ) {
+      return;
+    }
+    if (eqStylusGuardRef.current.activePointerKind === 'pen' || isHardwareStylusEvent(e.nativeEvent)) {
+      markHardwareStylusActivity(eqStylusGuardRef.current);
+    }
+    releaseLockedPointer(eqStylusGuardRef.current, e.pointerId);
+    if (!eqActiveStrokeRef.current) return;
     const done = eqActiveStrokeRef.current;
     eqPointerIdRef.current = null;
     eqActiveStrokeRef.current = null;
@@ -1413,6 +1515,18 @@ export const GraphingScreen: React.FC<GraphingScreenProps> = ({
     }
     const next = [...eqStrokesRef.current, done];
     setEqStrokes(next);
+  };
+
+  const handleEqPointerCancel = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    cancelEqStroke(e.pointerId);
+  };
+
+  const handleEqLostPointerCapture = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (isContactOversized(e.nativeEvent, palmThreshold)) {
+      cancelEqStroke(e.pointerId);
+      return;
+    }
+    handleEqPointerUp(e);
   };
 
   const applyAllFixes = () => {
@@ -2089,6 +2203,7 @@ export const GraphingScreen: React.FC<GraphingScreenProps> = ({
                     <Hand className="h-3.5 w-3.5" />
                     Finger: {fingerDraw ? 'On' : 'Off'}
                   </button>
+                  <PalmSensitivitySlider compact />
                 </div>
 
                 <button
@@ -2108,11 +2223,14 @@ export const GraphingScreen: React.FC<GraphingScreenProps> = ({
                   ref={eqCanvasRef}
                   width={EQ_PAD_W}
                   height={EQ_PAD_H}
+                  onPointerEnter={handleEqPointerHover}
                   onPointerDown={handleEqPointerDown}
                   onPointerMove={handleEqPointerMove}
                   onPointerUp={handleEqPointerUp}
-                  onPointerCancel={handleEqPointerUp}
-                  className="block w-full cursor-crosshair"
+                  onPointerCancel={handleEqPointerCancel}
+                  onLostPointerCapture={handleEqLostPointerCapture}
+                  onContextMenu={(e) => e.preventDefault()}
+                  className="stylus-canvas block w-full cursor-crosshair"
                   style={{ touchAction: 'none', aspectRatio: `${EQ_PAD_W} / ${EQ_PAD_H}` }}
                 />
               </div>
